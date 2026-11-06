@@ -38,9 +38,24 @@ public final class DemoCaptureSource implements CaptureSource {
         this.delayMillis = delayMillis;
     }
 
+    public DemoCaptureSource(List<RawPacket> packets, int delayMillis) {
+        this.pcapData = null;
+        this.pcapFile = null;
+        this.delayMillis = delayMillis;
+        if (packets != null) {
+            this.packets = new ArrayList<>(packets);
+        }
+    }
+
     @Override
     public synchronized void open() {
         if (open.get()) return;
+
+        if (!packets.isEmpty()) {
+            open.set(true);
+            log.info("Loaded {} custom packets into DemoCaptureSource", packets.size());
+            return;
+        }
 
         try {
             InputStream in;

@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 public final class StatsAggregator {
 
     private final String sessionId;
+    private com.netguard.config.LocalAddressConfig localAddressConfig;
     private final AtomicLong totalPackets = new AtomicLong(0);
     private final AtomicLong totalBytes = new AtomicLong(0);
     private final AtomicLong localBytes = new AtomicLong(0);
@@ -29,6 +30,17 @@ public final class StatsAggregator {
     private final AtomicLong dnsFailures = new AtomicLong(0);
     private final AtomicLong nativeDrops = new AtomicLong(0);
     private final AtomicLong appDrops = new AtomicLong(0);
+
+    // Directional metrics
+    private final AtomicLong incomingBytes = new AtomicLong(0);
+    private final AtomicLong outgoingBytes = new AtomicLong(0);
+    private final AtomicLong localToLocalBytes = new AtomicLong(0);
+    private final AtomicLong transitBytes = new AtomicLong(0);
+
+    private final AtomicLong incomingPackets = new AtomicLong(0);
+    private final AtomicLong outgoingPackets = new AtomicLong(0);
+    private final AtomicLong localToLocalPackets = new AtomicLong(0);
+    private final AtomicLong transitPackets = new AtomicLong(0);
 
     private final Map<Protocol, AtomicLong> protocolCounts = new ConcurrentHashMap<>();
     private final Map<Severity, AtomicLong> alertSeverityCounts = new ConcurrentHashMap<>();
@@ -38,13 +50,22 @@ public final class StatsAggregator {
     private final Map<Long, Integer> packetRateSeconds = new ConcurrentHashMap<>();
 
     public StatsAggregator(String sessionId) {
+        this(sessionId, new com.netguard.config.LocalAddressConfig());
+    }
+
+    public StatsAggregator(String sessionId, com.netguard.config.LocalAddressConfig localAddressConfig) {
         this.sessionId = sessionId;
+        this.localAddressConfig = localAddressConfig != null ? localAddressConfig : new com.netguard.config.LocalAddressConfig();
         for (Protocol p : Protocol.values()) {
             protocolCounts.put(p, new AtomicLong(0));
         }
         for (Severity s : Severity.values()) {
             alertSeverityCounts.put(s, new AtomicLong(0));
         }
+    }
+
+    public void setLocalAddressConfig(com.netguard.config.LocalAddressConfig config) {
+        this.localAddressConfig = config != null ? config : new com.netguard.config.LocalAddressConfig();
     }
 
     public void recordPacket(PacketRecord packet) {
@@ -56,12 +77,38 @@ public final class StatsAggregator {
         // Update protocol count
         protocolCounts.computeIfAbsent(packet.getProtocol(), k -> new AtomicLong(0)).incrementAndGet();
 
-        // Track local vs remote bytes
-        if (packet.getSourceIp() != null) {
-            if (com.netguard.model.HostProfile.determineIfLocal(packet.getSourceIp())) {
-                localBytes.addAndGet(packet.getWireLength());
-            } else {
+        // Track directional traffic
+        com.netguard.model.TrafficDirection dir = packet.getTrafficDirection();
+        if (dir == null || (dir == com.netguard.model.TrafficDirection.TRANSIT_OR_UNKNOWN && localAddressConfig != null)) {
+            dir = (localAddressConfig != null) ?
+                    localAddressConfig.classifyDirection(packet.getSourceIp(), packet.getDestIp()) :
+                    com.netguard.model.TrafficDirection.TRANSIT_OR_UNKNOWN;
+        }
+
+        switch (dir) {
+            case INCOMING -> {
+                incomingBytes.addAndGet(packet.getWireLength());
+                incomingPackets.incrementAndGet();
                 remoteBytes.addAndGet(packet.getWireLength());
+            }
+            case OUTGOING -> {
+                outgoingBytes.addAndGet(packet.getWireLength());
+                outgoingPackets.incrementAndGet();
+                localBytes.addAndGet(packet.getWireLength());
+            }
+            case LOCAL_TO_LOCAL -> {
+                localToLocalBytes.addAndGet(packet.getWireLength());
+                localToLocalPackets.incrementAndGet();
+                localBytes.addAndGet(packet.getWireLength());
+            }
+            case TRANSIT_OR_UNKNOWN -> {
+                transitBytes.addAndGet(packet.getWireLength());
+                transitPackets.incrementAndGet();
+                if (packet.getSourceIp() != null && com.netguard.model.HostProfile.determineIfLocal(packet.getSourceIp())) {
+                    localBytes.addAndGet(packet.getWireLength());
+                } else {
+                    remoteBytes.addAndGet(packet.getWireLength());
+                }
             }
         }
 
@@ -169,7 +216,15 @@ public final class StatsAggregator {
                 series,
                 localBytes.get(),
                 remoteBytes.get(),
-                dnsFailures.get()
+                dnsFailures.get(),
+                incomingBytes.get(),
+                outgoingBytes.get(),
+                localToLocalBytes.get(),
+                transitBytes.get(),
+                incomingPackets.get(),
+                outgoingPackets.get(),
+                localToLocalPackets.get(),
+                transitPackets.get()
         );
     }
 
@@ -181,6 +236,14 @@ public final class StatsAggregator {
         dnsFailures.set(0);
         nativeDrops.set(0);
         appDrops.set(0);
+        incomingBytes.set(0);
+        outgoingBytes.set(0);
+        localToLocalBytes.set(0);
+        transitBytes.set(0);
+        incomingPackets.set(0);
+        outgoingPackets.set(0);
+        localToLocalPackets.set(0);
+        transitPackets.set(0);
         hostBytes.clear();
         packetRateSeconds.clear();
         for (AtomicLong v : protocolCounts.values()) v.set(0);

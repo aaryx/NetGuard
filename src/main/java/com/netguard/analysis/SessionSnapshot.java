@@ -27,6 +27,16 @@ public final class SessionSnapshot {
     private final long remoteBytes;
     private final long dnsFailures;
 
+    private final long incomingBytes;
+    private final long outgoingBytes;
+    private final long localToLocalBytes;
+    private final long transitBytes;
+
+    private final long incomingPackets;
+    private final long outgoingPackets;
+    private final long localToLocalPackets;
+    private final long transitPackets;
+
     public SessionSnapshot(String sessionId, Instant timestamp, long totalPackets, long totalBytes,
                            long nativeDrops, long appDrops,
                            Map<Severity, Long> alertsBySeverity,
@@ -46,6 +56,22 @@ public final class SessionSnapshot {
                            double packetsPerSecond,
                            Map<Long, Integer> packetRateSeries,
                            long localBytes, long remoteBytes, long dnsFailures) {
+        this(sessionId, timestamp, totalPackets, totalBytes, nativeDrops, appDrops,
+                alertsBySeverity, protocolCounts, topTalkersBytes, packetsPerSecond, packetRateSeries,
+                localBytes, remoteBytes, dnsFailures,
+                0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    public SessionSnapshot(String sessionId, Instant timestamp, long totalPackets, long totalBytes,
+                           long nativeDrops, long appDrops,
+                           Map<Severity, Long> alertsBySeverity,
+                           Map<Protocol, Long> protocolCounts,
+                           Map<String, Long> topTalkersBytes,
+                           double packetsPerSecond,
+                           Map<Long, Integer> packetRateSeries,
+                           long localBytes, long remoteBytes, long dnsFailures,
+                           long incomingBytes, long outgoingBytes, long localToLocalBytes, long transitBytes,
+                           long incomingPackets, long outgoingPackets, long localToLocalPackets, long transitPackets) {
         this.sessionId = sessionId;
         this.timestamp = timestamp;
         this.totalPackets = totalPackets;
@@ -60,6 +86,14 @@ public final class SessionSnapshot {
         this.localBytes = localBytes;
         this.remoteBytes = remoteBytes;
         this.dnsFailures = dnsFailures;
+        this.incomingBytes = incomingBytes;
+        this.outgoingBytes = outgoingBytes;
+        this.localToLocalBytes = localToLocalBytes;
+        this.transitBytes = transitBytes;
+        this.incomingPackets = incomingPackets;
+        this.outgoingPackets = outgoingPackets;
+        this.localToLocalPackets = localToLocalPackets;
+        this.transitPackets = transitPackets;
     }
 
     public String getSessionId() { return sessionId; }
@@ -76,6 +110,16 @@ public final class SessionSnapshot {
     public long getLocalBytes() { return localBytes; }
     public long getRemoteBytes() { return remoteBytes; }
     public long getDnsFailures() { return dnsFailures; }
+
+    public long getIncomingBytes() { return incomingBytes; }
+    public long getOutgoingBytes() { return outgoingBytes; }
+    public long getLocalToLocalBytes() { return localToLocalBytes; }
+    public long getTransitBytes() { return transitBytes; }
+
+    public long getIncomingPackets() { return incomingPackets; }
+    public long getOutgoingPackets() { return outgoingPackets; }
+    public long getLocalToLocalPackets() { return localToLocalPackets; }
+    public long getTransitPackets() { return transitPackets; }
 
     public long getTotalAlerts() {
         return alertsBySeverity.values().stream().mapToLong(Long::longValue).sum();

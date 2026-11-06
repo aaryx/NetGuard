@@ -54,6 +54,7 @@ public final class PacketRecord {
     private final Severity alertSeverity;
     private final boolean bookmarked;
     private final String bookmarkNote;
+    private final TrafficDirection trafficDirection;
 
     public PacketRecord(Builder builder) {
         this.id = builder.id;
@@ -100,6 +101,7 @@ public final class PacketRecord {
         this.alertSeverity = builder.alertSeverity;
         this.bookmarked = builder.bookmarked;
         this.bookmarkNote = builder.bookmarkNote != null ? builder.bookmarkNote : "";
+        this.trafficDirection = builder.trafficDirection != null ? builder.trafficDirection : TrafficDirection.TRANSIT_OR_UNKNOWN;
     }
 
     public long getId() {
@@ -245,6 +247,10 @@ public final class PacketRecord {
         return bookmarkNote;
     }
 
+    public TrafficDirection getTrafficDirection() {
+        return trafficDirection;
+    }
+
     public Builder toBuilder() {
         Builder b = new Builder();
         b.id = this.id;
@@ -278,6 +284,7 @@ public final class PacketRecord {
         b.alertSeverity = this.alertSeverity;
         b.bookmarked = this.bookmarked;
         b.bookmarkNote = this.bookmarkNote;
+        b.trafficDirection = this.trafficDirection;
         return b;
     }
 
@@ -342,6 +349,7 @@ public final class PacketRecord {
         private Severity alertSeverity;
         private boolean bookmarked;
         private String bookmarkNote = "";
+        private TrafficDirection trafficDirection = TrafficDirection.TRANSIT_OR_UNKNOWN;
 
         public Builder id(long id) {
             this.id = id;
@@ -500,6 +508,11 @@ public final class PacketRecord {
 
         public Builder bookmarkNote(String bookmarkNote) {
             this.bookmarkNote = bookmarkNote != null ? bookmarkNote : "";
+            return this;
+        }
+
+        public Builder trafficDirection(TrafficDirection trafficDirection) {
+            this.trafficDirection = trafficDirection != null ? trafficDirection : TrafficDirection.TRANSIT_OR_UNKNOWN;
             return this;
         }
 

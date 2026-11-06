@@ -20,6 +20,12 @@ public final class AppSettings {
     private double dnsEntropyThreshold = 4.0;
     private int dnsTxtQueryThreshold = 30;
 
+    // NetGuard 2.0 detector thresholds
+    private int dnsFailureBurstThreshold = 5;
+    private int tcpRetransmissionThreshold = 10;
+    private int excessiveFanOutThreshold = 15;
+    private double volumeSpikeMultiplier = 3.0;
+
     // Consent accepted flag
     private boolean consentAccepted = false;
 
@@ -105,6 +111,26 @@ public final class AppSettings {
         if (dnsTxtQueryThreshold >= 3 && dnsTxtQueryThreshold <= 500) {
             this.dnsTxtQueryThreshold = dnsTxtQueryThreshold;
         }
+    }
+
+    public int getDnsFailureBurstThreshold() { return dnsFailureBurstThreshold; }
+    public void setDnsFailureBurstThreshold(int v) {
+        if (v >= 2 && v <= 100) this.dnsFailureBurstThreshold = v;
+    }
+
+    public int getTcpRetransmissionThreshold() { return tcpRetransmissionThreshold; }
+    public void setTcpRetransmissionThreshold(int v) {
+        if (v >= 3 && v <= 500) this.tcpRetransmissionThreshold = v;
+    }
+
+    public int getExcessiveFanOutThreshold() { return excessiveFanOutThreshold; }
+    public void setExcessiveFanOutThreshold(int v) {
+        if (v >= 5 && v <= 1000) this.excessiveFanOutThreshold = v;
+    }
+
+    public double getVolumeSpikeMultiplier() { return volumeSpikeMultiplier; }
+    public void setVolumeSpikeMultiplier(double v) {
+        if (v >= 1.5 && v <= 50.0) this.volumeSpikeMultiplier = v;
     }
 
     public boolean isConsentAccepted() { return consentAccepted; }

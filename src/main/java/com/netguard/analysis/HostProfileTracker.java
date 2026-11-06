@@ -12,6 +12,8 @@ import java.util.*;
 public final class HostProfileTracker {
     public static final int MAX_HOSTS = 5_000;
 
+    private com.netguard.config.LocalAddressConfig localAddressConfig;
+
     private final Map<String, HostProfile> hosts = new LinkedHashMap<String, HostProfile>(128, 0.75f, true) {
         @Override
         protected boolean removeEldestEntry(Map.Entry<String, HostProfile> eldest) {
@@ -19,18 +21,36 @@ public final class HostProfileTracker {
         }
     };
 
+    public HostProfileTracker() {
+        this(new com.netguard.config.LocalAddressConfig());
+    }
+
+    public HostProfileTracker(com.netguard.config.LocalAddressConfig localAddressConfig) {
+        this.localAddressConfig = localAddressConfig != null ? localAddressConfig : new com.netguard.config.LocalAddressConfig();
+    }
+
+    public synchronized void setLocalAddressConfig(com.netguard.config.LocalAddressConfig config) {
+        this.localAddressConfig = config != null ? config : new com.netguard.config.LocalAddressConfig();
+    }
+
+    public synchronized com.netguard.config.LocalAddressConfig getLocalAddressConfig() {
+        return localAddressConfig;
+    }
+
     public synchronized void processPacket(PacketRecord packet) {
         if (packet == null) return;
 
         String srcIp = packet.getSourceIp();
         if (srcIp != null && !srcIp.isBlank()) {
-            HostProfile srcProfile = hosts.computeIfAbsent(srcIp, ip -> new HostProfile(ip, packet.getTimestamp()));
+            boolean monitored = localAddressConfig.isMonitoredHost(srcIp);
+            HostProfile srcProfile = hosts.computeIfAbsent(srcIp, ip -> new HostProfile(ip, packet.getTimestamp(), monitored));
             srcProfile.recordOutbound(packet);
         }
 
         String dstIp = packet.getDestIp();
         if (dstIp != null && !dstIp.isBlank()) {
-            HostProfile dstProfile = hosts.computeIfAbsent(dstIp, ip -> new HostProfile(ip, packet.getTimestamp()));
+            boolean monitored = localAddressConfig.isMonitoredHost(dstIp);
+            HostProfile dstProfile = hosts.computeIfAbsent(dstIp, ip -> new HostProfile(ip, packet.getTimestamp(), monitored));
             dstProfile.recordInbound(packet);
         }
     }

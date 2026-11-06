@@ -384,6 +384,43 @@ public final class SqliteRepository implements Closeable {
                     String flags = rs.getString("tcp_flags");
                     String bkNote = rs.getString("bookmark_note");
 
+                    Map<String, Map<String, String>> layerDetails = new java.util.LinkedHashMap<>();
+                    Map<String, String> frameMap = new java.util.LinkedHashMap<>();
+                    frameMap.put("Frame Number", String.valueOf(pid));
+                    frameMap.put("Timestamp", ts.toString());
+                    frameMap.put("Captured Length", capLen + " bytes");
+                    frameMap.put("Wire Length", wireLen + " bytes");
+                    frameMap.put("Protocol", proto.name());
+                    frameMap.put("Summary", summary);
+                    layerDetails.put("Frame / Physical Layer", frameMap);
+
+                    if (srcMac != null || dstMac != null) {
+                        Map<String, String> ethMap = new java.util.LinkedHashMap<>();
+                        if (srcMac != null) ethMap.put("Source MAC", srcMac);
+                        if (dstMac != null) ethMap.put("Destination MAC", dstMac);
+                        layerDetails.put("Ethernet II", ethMap);
+                    }
+
+                    if (srcIp != null || dstIp != null) {
+                        Map<String, String> ipMap = new java.util.LinkedHashMap<>();
+                        if (srcIp != null) ipMap.put("Source IP", srcIp);
+                        if (dstIp != null) ipMap.put("Destination IP", dstIp);
+                        ipMap.put("Protocol", proto.name());
+                        layerDetails.put("Internet Protocol", ipMap);
+                    }
+
+                    if (sPort != null || dPort != null || flags != null) {
+                        Map<String, String> transMap = new java.util.LinkedHashMap<>();
+                        if (sPort != null) transMap.put("Source Port", String.valueOf(sPort));
+                        if (dPort != null) transMap.put("Destination Port", String.valueOf(dPort));
+                        if (flags != null) transMap.put("TCP Flags", flags);
+                        layerDetails.put("Transport Layer (" + proto.name() + ")", transMap);
+                    }
+
+                    Map<String, String> payloadMap = new java.util.LinkedHashMap<>();
+                    payloadMap.put("Payload Retention", "Original packet payload was not retained.");
+                    layerDetails.put("Application Payload", payloadMap);
+
                     PacketRecord rec = PacketRecord.builder()
                             .id(pid)
                             .sessionId(sessionId)
@@ -401,6 +438,7 @@ public final class SqliteRepository implements Closeable {
                             .tcpFlagsSummary(flags)
                             .bookmarked(bkNote != null)
                             .bookmarkNote(bkNote)
+                            .layerDetails(layerDetails)
                             .rawBytes(new byte[0]) // Payloads are never stored in SQLite
                             .build();
                     list.add(rec);
@@ -553,6 +591,152 @@ public final class SqliteRepository implements Closeable {
             log.error("Failed to get alert reviews for session {}: {}", sessionId, e.getMessage());
         }
         return map;
+    }
+
+    public synchronized void saveConversations(String sessionId, List<ConversationFlow> conversations) {
+        if (conversations == null || conversations.isEmpty()) return;
+        String sql = """
+            INSERT INTO conversations
+            (session_id, conversation_id, src_ip, dst_ip, src_port, dst_port, protocol, start_time, end_time,
+             packets_a_to_b, packets_b_to_a, bytes_a_to_b, bytes_b_to_a, state)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id, conversation_id) DO UPDATE SET
+                end_time = excluded.end_time,
+                packets_a_to_b = excluded.packets_a_to_b,
+                packets_b_to_a = excluded.packets_b_to_a,
+                bytes_a_to_b = excluded.bytes_a_to_b,
+                bytes_b_to_a = excluded.bytes_b_to_a,
+                state = excluded.state;
+        """;
+        try {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                for (ConversationFlow c : conversations) {
+                    ps.setString(1, sessionId);
+                    ps.setString(2, c.getConversationId());
+                    ps.setString(3, c.getIpA());
+                    ps.setString(4, c.getIpB());
+                    ps.setInt(5, c.getPortA());
+                    ps.setInt(6, c.getPortB());
+                    ps.setString(7, c.getProtocol().name());
+                    ps.setString(8, c.getStartTime().toString());
+                    ps.setString(9, c.getLastSeenTime() != null ? c.getLastSeenTime().toString() : c.getStartTime().toString());
+                    ps.setLong(10, c.getPacketsAtoB());
+                    ps.setLong(11, c.getPacketsBtoA());
+                    ps.setLong(12, c.getBytesAtoB());
+                    ps.setLong(13, c.getBytesBtoA());
+                    ps.setString(14, c.getState());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+                connection.commit();
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            log.error("Failed to batch save conversations for session {}: {}", sessionId, e.getMessage());
+        }
+    }
+
+    public synchronized List<ConversationFlow> getSessionConversations(String sessionId) {
+        List<ConversationFlow> list = new ArrayList<>();
+        String sql = "SELECT * FROM conversations WHERE session_id = ? ORDER BY start_time ASC;";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, sessionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String cid = rs.getString("conversation_id");
+                    String ipA = rs.getString("src_ip");
+                    String ipB = rs.getString("dst_ip");
+                    int portA = rs.getInt("src_port");
+                    int portB = rs.getInt("dst_port");
+                    Protocol proto = Protocol.valueOf(rs.getString("protocol"));
+                    Instant start = Instant.parse(rs.getString("start_time"));
+                    String endStr = rs.getString("end_time");
+                    Instant lastSeen = endStr != null ? Instant.parse(endStr) : start;
+                    long pktsAtoB = rs.getLong("packets_a_to_b");
+                    long pktsBtoA = rs.getLong("packets_b_to_a");
+                    long bytesAtoB = rs.getLong("bytes_a_to_b");
+                    long bytesBtoA = rs.getLong("bytes_b_to_a");
+                    String state = rs.getString("state");
+
+                    list.add(new ConversationFlow(cid, ipA, portA, ipB, portB, proto, proto,
+                            start, lastSeen, pktsAtoB, pktsBtoA, bytesAtoB, bytesBtoA, state, 0));
+                }
+            }
+        } catch (SQLException e) {
+            log.error("Failed to query conversations for session {}: {}", sessionId, e.getMessage());
+        }
+        return list;
+    }
+
+    public synchronized void saveHostProfiles(String sessionId, List<HostProfile> profiles) {
+        if (profiles == null || profiles.isEmpty()) return;
+        String sql = """
+            INSERT INTO host_profiles
+            (session_id, ip_address, mac_address, first_seen, last_seen, sent_bytes, recv_bytes, sent_packets, recv_packets)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id, ip_address) DO UPDATE SET
+                mac_address = COALESCE(excluded.mac_address, host_profiles.mac_address),
+                last_seen = excluded.last_seen,
+                sent_bytes = excluded.sent_bytes,
+                recv_bytes = excluded.recv_bytes,
+                sent_packets = excluded.sent_packets,
+                recv_packets = excluded.recv_packets;
+        """;
+        try {
+            boolean autoCommit = connection.getAutoCommit();
+            connection.setAutoCommit(false);
+            try (PreparedStatement ps = connection.prepareStatement(sql)) {
+                for (HostProfile h : profiles) {
+                    ps.setString(1, sessionId);
+                    ps.setString(2, h.getIpAddress());
+                    String mac = h.getMacAddresses().isEmpty() ? null : h.getMacAddresses().iterator().next();
+                    ps.setString(3, mac);
+                    ps.setString(4, h.getFirstSeen().toString());
+                    ps.setString(5, h.getLastSeen().toString());
+                    ps.setLong(6, h.getSentBytes());
+                    ps.setLong(7, h.getRecvBytes());
+                    ps.setLong(8, h.getSentPackets());
+                    ps.setLong(9, h.getRecvPackets());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+                connection.commit();
+            } finally {
+                connection.setAutoCommit(autoCommit);
+            }
+        } catch (SQLException e) {
+            log.error("Failed to batch save host profiles for session {}: {}", sessionId, e.getMessage());
+        }
+    }
+
+    public synchronized List<HostProfile> getSessionHostProfiles(String sessionId) {
+        List<HostProfile> list = new ArrayList<>();
+        String sql = "SELECT * FROM host_profiles WHERE session_id = ? ORDER BY first_seen ASC;";
+        try (PreparedStatement ps = connection.prepareStatement(sql)) {
+            ps.setString(1, sessionId);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String ip = rs.getString("ip_address");
+                    String mac = rs.getString("mac_address");
+                    Instant firstSeen = Instant.parse(rs.getString("first_seen"));
+                    Instant lastSeen = Instant.parse(rs.getString("last_seen"));
+                    long sentBytes = rs.getLong("sent_bytes");
+                    long recvBytes = rs.getLong("recv_bytes");
+                    long sentPackets = rs.getLong("sent_packets");
+                    long recvPackets = rs.getLong("recv_packets");
+
+                    list.add(new HostProfile(ip, mac, firstSeen, lastSeen,
+                            sentBytes, recvBytes, sentPackets, recvPackets,
+                            AddressScope.classify(ip), false));
+                }
+            }
+        } catch (SQLException e) {
+            log.error("Failed to query host profiles for session {}: {}", sessionId, e.getMessage());
+        }
+        return list;
     }
 
     @Override

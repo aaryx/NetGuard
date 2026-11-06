@@ -66,6 +66,18 @@ public final class SettingsRepository {
             if (props.containsKey("dnsTxtQueryThreshold")) {
                 settings.setDnsTxtQueryThreshold(Integer.parseInt(props.getProperty("dnsTxtQueryThreshold")));
             }
+            if (props.containsKey("dnsFailureBurstThreshold")) {
+                settings.setDnsFailureBurstThreshold(Integer.parseInt(props.getProperty("dnsFailureBurstThreshold")));
+            }
+            if (props.containsKey("tcpRetransmissionThreshold")) {
+                settings.setTcpRetransmissionThreshold(Integer.parseInt(props.getProperty("tcpRetransmissionThreshold")));
+            }
+            if (props.containsKey("excessiveFanOutThreshold")) {
+                settings.setExcessiveFanOutThreshold(Integer.parseInt(props.getProperty("excessiveFanOutThreshold")));
+            }
+            if (props.containsKey("volumeSpikeMultiplier")) {
+                settings.setVolumeSpikeMultiplier(Double.parseDouble(props.getProperty("volumeSpikeMultiplier")));
+            }
             if (props.containsKey("consentAccepted")) {
                 settings.setConsentAccepted(Boolean.parseBoolean(props.getProperty("consentAccepted")));
             }
@@ -100,6 +112,10 @@ public final class SettingsRepository {
             props.setProperty("dnsLabelLengthThreshold", String.valueOf(settings.getDnsLabelLengthThreshold()));
             props.setProperty("dnsEntropyThreshold", String.valueOf(settings.getDnsEntropyThreshold()));
             props.setProperty("dnsTxtQueryThreshold", String.valueOf(settings.getDnsTxtQueryThreshold()));
+            props.setProperty("dnsFailureBurstThreshold", String.valueOf(settings.getDnsFailureBurstThreshold()));
+            props.setProperty("tcpRetransmissionThreshold", String.valueOf(settings.getTcpRetransmissionThreshold()));
+            props.setProperty("excessiveFanOutThreshold", String.valueOf(settings.getExcessiveFanOutThreshold()));
+            props.setProperty("volumeSpikeMultiplier", String.valueOf(settings.getVolumeSpikeMultiplier()));
             props.setProperty("consentAccepted", String.valueOf(settings.isConsentAccepted()));
 
             for (var entry : settings.getDetectorToggles().entrySet()) {

@@ -10,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class HostProfile {
     private final String ipAddress;
+    private final AddressScope scope;
+    private final boolean monitoredHost;
     private final boolean local;
     private final Set<String> macAddresses = ConcurrentHashMap.newKeySet();
     private final Set<Integer> contactedPorts = ConcurrentHashMap.newKeySet();
@@ -24,14 +26,42 @@ public final class HostProfile {
     private long recvPackets;
 
     public HostProfile(String ipAddress, Instant firstSeen) {
+        this(ipAddress, firstSeen, false);
+    }
+
+    public HostProfile(String ipAddress, Instant firstSeen, boolean monitoredHost) {
+        this(ipAddress, firstSeen, AddressScope.classify(ipAddress), monitoredHost);
+    }
+
+    public HostProfile(String ipAddress, Instant firstSeen, AddressScope scope, boolean monitoredHost) {
         this.ipAddress = Objects.requireNonNull(ipAddress, "ipAddress cannot be null");
         this.firstSeen = firstSeen != null ? firstSeen : Instant.now();
         this.lastSeen = this.firstSeen;
-        this.local = determineIfLocal(ipAddress);
+        this.scope = scope != null ? scope : AddressScope.classify(ipAddress);
+        this.monitoredHost = monitoredHost;
+        this.local = monitoredHost || (this.scope != AddressScope.PUBLIC);
         this.sentBytes = 0;
         this.recvBytes = 0;
         this.sentPackets = 0;
         this.recvPackets = 0;
+    }
+
+    public HostProfile(String ipAddress, String macAddress, Instant firstSeen, Instant lastSeen,
+                       long sentBytes, long recvBytes, long sentPackets, long recvPackets,
+                       AddressScope scope, boolean monitoredHost) {
+        this.ipAddress = Objects.requireNonNull(ipAddress, "ipAddress cannot be null");
+        this.firstSeen = firstSeen != null ? firstSeen : Instant.now();
+        this.lastSeen = lastSeen != null ? lastSeen : this.firstSeen;
+        this.scope = scope != null ? scope : AddressScope.classify(ipAddress);
+        this.monitoredHost = monitoredHost;
+        this.local = monitoredHost || (this.scope != AddressScope.PUBLIC);
+        this.sentBytes = sentBytes;
+        this.recvBytes = recvBytes;
+        this.sentPackets = sentPackets;
+        this.recvPackets = recvPackets;
+        if (macAddress != null && !macAddress.isBlank()) {
+            this.macAddresses.add(macAddress);
+        }
     }
 
     public synchronized void recordOutbound(PacketRecord pkt) {
@@ -71,6 +101,8 @@ public final class HostProfile {
 
     public String getIpAddress() { return ipAddress; }
     public boolean isLocal() { return local; }
+    public boolean isMonitoredHost() { return monitoredHost; }
+    public AddressScope getScope() { return scope; }
     public Set<String> getMacAddresses() { return Collections.unmodifiableSet(macAddresses); }
     public Set<Integer> getContactedPorts() { return Collections.unmodifiableSet(contactedPorts); }
     public Set<String> getPeerIps() { return Collections.unmodifiableSet(peerIps); }

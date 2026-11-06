@@ -47,6 +47,29 @@ public final class ConversationFlow {
         this.alertCount = 0;
     }
 
+    public ConversationFlow(String conversationId, String ipA, int portA, String ipB, int portB,
+                            Protocol protocol, Protocol applicationProtocol, Instant startTime,
+                            Instant lastSeenTime, long packetsAtoB, long packetsBtoA,
+                            long bytesAtoB, long bytesBtoA, String state, int alertCount) {
+        this.conversationId = Objects.requireNonNull(conversationId, "conversationId cannot be null");
+        this.ipA = ipA;
+        this.portA = portA;
+        this.ipB = ipB;
+        this.portB = portB;
+        this.endpointA = ipA + ":" + portA;
+        this.endpointB = ipB + ":" + portB;
+        this.protocol = protocol != null ? protocol : Protocol.OTHER;
+        this.applicationProtocol = applicationProtocol != null ? applicationProtocol : this.protocol;
+        this.startTime = startTime != null ? startTime : Instant.now();
+        this.lastSeenTime = lastSeenTime != null ? lastSeenTime : this.startTime;
+        this.packetsAtoB = packetsAtoB;
+        this.packetsBtoA = packetsBtoA;
+        this.bytesAtoB = bytesAtoB;
+        this.bytesBtoA = bytesBtoA;
+        this.state = state != null ? state : "ACTIVE";
+        this.alertCount = alertCount;
+    }
+
     public synchronized void recordPacket(PacketRecord pkt, boolean isAtoB) {
         if (pkt == null) return;
         lastSeenTime = pkt.getTimestamp();

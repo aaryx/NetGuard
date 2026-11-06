@@ -51,7 +51,8 @@ public final class CaptureService {
     private final AppSettings settings;
 
     private final ConversationTracker conversationTracker = new ConversationTracker();
-    private final HostProfileTracker hostProfileTracker = new HostProfileTracker();
+    private final com.netguard.config.LocalAddressConfig localAddressConfig = new com.netguard.config.LocalAddressConfig();
+    private final HostProfileTracker hostProfileTracker = new HostProfileTracker(localAddressConfig);
     private final DnsTracker dnsTracker = new DnsTracker(hostProfileTracker);
     private final AlertAggregator alertAggregator = new AlertAggregator();
 
@@ -72,6 +73,12 @@ public final class CaptureService {
     // Batch accumulators
     private final List<PacketRecord> pendingPackets = Collections.synchronizedList(new ArrayList<>());
     private final List<Alert> pendingAlerts = Collections.synchronizedList(new ArrayList<>());
+
+    public CaptureService(SqliteRepository sqliteRepository, AppSettings settings) {
+        this(new com.netguard.detect.DetectionEngine(),
+                new com.netguard.analysis.StreamReassembler(),
+                sqliteRepository, settings);
+    }
 
     public CaptureService(DetectionEngine detectionEngine, StreamReassembler streamReassembler,
                           SqliteRepository sqliteRepository, AppSettings settings) {
@@ -115,6 +122,10 @@ public final class CaptureService {
 
     public HostProfileTracker getHostProfileTracker() {
         return hostProfileTracker;
+    }
+
+    public com.netguard.config.LocalAddressConfig getLocalAddressConfig() {
+        return localAddressConfig;
     }
 
     public DnsTracker getDnsTracker() {
@@ -165,6 +176,18 @@ public final class CaptureService {
      * Starts demo simulation capture.
      */
     public synchronized void startDemoCapture(File pcapFile, int delayMillis) throws IOException {
+        DemoCaptureSource source = (pcapFile != null && pcapFile.exists())
+                ? new DemoCaptureSource(pcapFile, delayMillis)
+                : new DemoCaptureSource((byte[]) null, delayMillis);
+        startDemoPipeline(source);
+    }
+
+    public synchronized void startDemoCaptureWithPackets(List<RawPacket> packets, int delayMillis) throws IOException {
+        DemoCaptureSource source = new DemoCaptureSource(packets, delayMillis);
+        startDemoPipeline(source);
+    }
+
+    private void startDemoPipeline(DemoCaptureSource source) throws IOException {
         if (state.get() == CaptureState.ERROR) {
             stopCapture();
         }
@@ -174,9 +197,6 @@ public final class CaptureService {
 
         changeState(CaptureState.STARTING);
         try {
-            DemoCaptureSource source = (pcapFile != null && pcapFile.exists())
-                    ? new DemoCaptureSource(pcapFile, delayMillis)
-                    : new DemoCaptureSource((byte[]) null, delayMillis);
             source.open();
 
             String sessionId = UUID.randomUUID().toString();
@@ -239,7 +259,7 @@ public final class CaptureService {
         this.hostProfileTracker.clear();
         this.dnsTracker.clear();
         this.alertAggregator.clear();
-        this.statsAggregator = new StatsAggregator(currentSession.getId());
+        this.statsAggregator = new StatsAggregator(currentSession.getId(), localAddressConfig);
 
         // Save session header in SQLite
         sqliteRepository.saveSession(currentSession);
@@ -331,6 +351,12 @@ public final class CaptureService {
                         raw.getWireLength(),
                         raw.getLinkType()
                 );
+
+                // Attach traffic direction relative to configured monitored host
+                com.netguard.model.TrafficDirection direction = localAddressConfig.classifyDirection(packet.getSourceIp(), packet.getDestIp());
+                if (packet.getTrafficDirection() != direction) {
+                    packet = packet.toBuilder().trafficDirection(direction).build();
+                }
 
                 // 2. Stateful TCP stream reassembly
                 streamReassembler.processPacket(packet);
@@ -474,6 +500,12 @@ public final class CaptureService {
                 );
                 sqliteRepository.saveSession(updated);
                 this.currentSession = updated;
+            }
+
+            // Save conversation flows and host profiles to SQLite
+            if (currentSession != null && sqliteRepository != null) {
+                sqliteRepository.saveConversations(currentSession.getId(), conversationTracker.getConversations());
+                sqliteRepository.saveHostProfiles(currentSession.getId(), hostProfileTracker.getHostProfiles());
             }
 
             changeState(CaptureState.IDLE);
