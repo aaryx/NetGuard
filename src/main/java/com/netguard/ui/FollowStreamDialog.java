@@ -47,7 +47,7 @@ public final class FollowStreamDialog {
 
         StringBuilder fullTextToCopy = new StringBuilder();
 
-        if (stream != null) {
+        if (stream != null && !stream.getChunks().isEmpty() && stream.getTotalBytes() > 0) {
             List<StreamReassembler.StreamChunk> chunks = stream.getChunks();
             for (StreamReassembler.StreamChunk c : chunks) {
                 Text t = new Text(c.getText());
@@ -69,8 +69,8 @@ public final class FollowStreamDialog {
                 textFlow.getChildren().add(trunc);
             }
         } else {
-            Text empty = new Text("No TCP payload data observed for this flow.");
-            empty.setStyle("-fx-font-family: 'Consolas', monospace; -fx-font-size: 12px; -fx-fill: #94a3b8;");
+            Text empty = new Text("Original packet payload was not retained.");
+            empty.setStyle("-fx-font-family: 'Consolas', monospace; -fx-font-size: 13px; -fx-fill: #94a3b8; -fx-font-style: italic;");
             textFlow.getChildren().add(empty);
         }
 

@@ -24,7 +24,7 @@ public final class HexDumpView extends TextArea {
      */
     public void setBytes(byte[] bytes, int payloadOffset, boolean maskCredentials) {
         if (bytes == null || bytes.length == 0) {
-            setText("[No payload data]");
+            setText("Original packet payload was not retained.");
             return;
         }
 

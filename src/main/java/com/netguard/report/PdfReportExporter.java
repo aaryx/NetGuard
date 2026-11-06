@@ -73,8 +73,12 @@ public final class PdfReportExporter {
             cs.showText(String.format("Total Packets: %d   |   Total Volume: %s   |   Total Alerts: %d   |   Dropped: %d",
                     snapshot.getTotalPackets(), formatBytes(snapshot.getTotalBytes()),
                     snapshot.getTotalAlerts(), snapshot.getNativeDrops() + snapshot.getAppDrops()));
+            cs.newLineAtOffset(0, -14);
+            cs.showText(String.format("Traffic Direction: Incoming: %s   |   Outgoing: %s   |   Local-to-Local: %s   |   Transit: %s",
+                    formatBytes(snapshot.getIncomingBytes()), formatBytes(snapshot.getOutgoingBytes()),
+                    formatBytes(snapshot.getLocalToLocalBytes()), formatBytes(snapshot.getTransitBytes())));
             cs.endText();
-            y -= 30;
+            y -= 36;
 
             // Protocol Distribution
             cs.beginText();

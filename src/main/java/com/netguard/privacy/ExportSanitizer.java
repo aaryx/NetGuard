@@ -3,10 +3,8 @@ package com.netguard.privacy;
 import com.netguard.capture.RawPacket;
 import com.netguard.model.PacketRecord;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
+import java.security.SecureRandom;
+import java.util.*;
 
 /**
  * Sanitizes packet records and raw packets for privacy-safe PCAP and report exports.
@@ -15,10 +13,11 @@ import java.util.Map;
  * 1. Operates exclusively on independent copies; original in-memory PacketRecords and rawBytes are NEVER mutated.
  * 2. Overwrites sensitive authentication credentials, passwords, and tokens with safe redaction placeholders.
  * 3. Preserves original packet timestamps, wire length properties, and supported link-layer types.
- * 4. Recalculates valid IPv4 header checksums (RFC 791) when payload size changes.
+ * 4. Recalculates valid IPv4 header checksums (RFC 791) when payload size or addresses change.
  * 5. Recomputes valid TCP and UDP checksums including IPv4 and IPv6 pseudo-headers (RFC 793, RFC 768, RFC 8200).
- * 6. Handles VLAN tags (802.1Q), Linux cooked SLL, raw IP, and BSD loopback encapsulations.
- * 7. Handles truncated or malformed packets conservatively without throwing unchecked exceptions.
+ * 6. Supports VLAN tags (802.1Q), Linux cooked SLL, raw IP, and BSD loopback encapsulations.
+ * 7. In Anonymized mode, consistently transforms IPv4, IPv6, MAC, and ARP payload addresses across the export session.
+ * 8. Rejects or skips unsupported link layers or truncated frames in anonymization mode to prevent raw identity leaks.
  *
  * Notice: Sanitized PCAP exports are privacy-redacted defensive artifacts intended for safe sharing,
  * not forensically pristine byte-for-byte captures of original network traffic.
@@ -35,6 +34,44 @@ public final class ExportSanitizer {
         public String getLabel() { return label; }
     }
 
+    /**
+     * Thrown when the number of distinct endpoints exceeds configured pseudonymization capacity limits.
+     */
+    public static class AnonymizationCapacityException extends RuntimeException {
+        public AnonymizationCapacityException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Detailed result of an export sanitization pass, including skipped packets and transformation logs.
+     */
+    public static final class SanitizationResult {
+        private final List<RawPacket> packets;
+        private final int originalCount;
+        private final int exportedCount;
+        private final int skippedCount;
+        private final List<String> skipReasons;
+        private final List<String> appliedTransformations;
+
+        public SanitizationResult(List<RawPacket> packets, int originalCount, int exportedCount,
+                                  int skippedCount, List<String> skipReasons, List<String> appliedTransformations) {
+            this.packets = packets != null ? List.copyOf(packets) : Collections.emptyList();
+            this.originalCount = originalCount;
+            this.exportedCount = exportedCount;
+            this.skippedCount = skippedCount;
+            this.skipReasons = skipReasons != null ? List.copyOf(skipReasons) : Collections.emptyList();
+            this.appliedTransformations = appliedTransformations != null ? List.copyOf(appliedTransformations) : Collections.emptyList();
+        }
+
+        public List<RawPacket> getPackets() { return packets; }
+        public int getOriginalCount() { return originalCount; }
+        public int getExportedCount() { return exportedCount; }
+        public int getSkippedCount() { return skippedCount; }
+        public List<String> getSkipReasons() { return skipReasons; }
+        public List<String> getAppliedTransformations() { return appliedTransformations; }
+    }
+
     private ExportSanitizer() {}
 
     /**
@@ -48,19 +85,198 @@ public final class ExportSanitizer {
      * Sanitizes a list of PacketRecords into privacy-safe RawPackets according to specified ExportProfile.
      */
     public static List<RawPacket> sanitizePackets(List<PacketRecord> records, ExportProfile profile) {
-        if (records == null) return List.of();
-        if (profile == ExportProfile.ANONYMIZED_HEADERS_ONLY) {
-            return sanitizeAnonymized(records);
+        return sanitizePacketsDetailed(records, profile).getPackets();
+    }
+
+    /**
+     * Detailed sanitization returning transformed packets and complete manifest metrics using default capacity.
+     */
+    public static SanitizationResult sanitizePacketsDetailed(List<PacketRecord> records, ExportProfile profile) {
+        return sanitizePacketsDetailed(records, profile, AnonymizerContext.DEFAULT_MAX_CAPACITY);
+    }
+
+    /**
+     * Detailed sanitization returning transformed packets with a configurable endpoint capacity limit.
+     */
+    public static SanitizationResult sanitizePacketsDetailed(List<PacketRecord> records, ExportProfile profile, int maxCapacity) {
+        if (records == null || records.isEmpty()) {
+            return new SanitizationResult(List.of(), 0, 0, 0, List.of(), List.of());
         }
-        List<RawPacket> sanitized = new ArrayList<>(records.size());
-        for (PacketRecord r : records) {
-            if (profile == ExportProfile.HEADERS_ONLY) {
-                sanitized.add(sanitizeHeadersOnly(r));
-            } else {
-                sanitized.add(sanitizeRecord(r));
+
+        int originalCount = records.size();
+        List<RawPacket> sanitizedPackets = new ArrayList<>(originalCount);
+        List<String> skipReasons = new ArrayList<>();
+        List<String> transformations = new ArrayList<>();
+
+        if (profile == ExportProfile.ANONYMIZED_HEADERS_ONLY) {
+            transformations.add("Stripped application payloads to 0 bytes");
+            transformations.add("Pseudonymized IPv4 addresses to bounded RFC 1918 10.0.0.0/8 prefix with collision detection");
+            transformations.add("Pseudonymized IPv6 addresses to RFC 4193 ULA fd00::/8 prefix with randomized Global ID");
+            transformations.add("Pseudonymized MAC addresses to IEEE 802 locally administered unicast prefix 02:xx:xx:xx:xx:xx");
+            transformations.add("Preserved special address categories (0.0.0.0, 255.255.255.255, multicast, broadcast, and unspecified MACs)");
+            transformations.add("Rewrote ARP protocol addresses consistently with Ethernet and IP mappings");
+            transformations.add("Recalculated IPv4, TCP, and UDP checksums");
+
+            AnonymizerContext ctx = new AnonymizerContext(maxCapacity);
+
+            try {
+                for (PacketRecord r : records) {
+                    int linkType = r.getLinkType();
+
+                    // Check supported link layers
+                    if (linkType != 1 && linkType != 113 && linkType != 12 && linkType != 101 && linkType != 0) {
+                        skipReasons.add(String.format("Frame #%d: Unsupported link-type %d skipped to prevent identity leak", r.getId(), linkType));
+                        continue;
+                    }
+
+                    byte[] originalRaw = r.getRawBytes();
+                    int payloadOffset = r.getPayloadOffset();
+                    int payloadLength = r.getPayloadLength();
+
+                    // Check minimum length for link layers to prevent un-anonymized identity leaks
+                    if (linkType == 1 && originalRaw.length < 14 && (r.getSourceMac() != null || r.getSourceIp() != null)) {
+                        skipReasons.add(String.format("Frame #%d: Truncated Ethernet frame (%d bytes) skipped to prevent identity leak", r.getId(), originalRaw.length));
+                        continue;
+                    }
+
+                    byte[] data;
+                    if (r.getProtocol() != com.netguard.model.Protocol.ARP && payloadOffset > 0 && payloadLength > 0 && payloadOffset <= originalRaw.length) {
+                        data = new byte[payloadOffset];
+                        System.arraycopy(originalRaw, 0, data, 0, payloadOffset);
+                    } else {
+                        data = originalRaw.clone();
+                    }
+
+                    // 1. Ethernet Link Type (1)
+                    if (linkType == 1 && data.length >= 14) {
+                        int etherType = ((data[12] & 0xFF) << 8) | (data[13] & 0xFF);
+                        int ethHeaderLen = 14;
+                        if (etherType == 0x8100 && data.length >= 18) { // 802.1Q VLAN
+                            ethHeaderLen = 18;
+                            etherType = ((data[16] & 0xFF) << 8) | (data[17] & 0xFF);
+                        }
+
+                        // Pseudonymize Ethernet MACs
+                        if (r.getDestMac() != null && !r.getDestMac().isBlank()) {
+                            byte[] pseudoDst = ctx.getPseudonymMac(r.getDestMac());
+                            System.arraycopy(pseudoDst, 0, data, 0, 6);
+                        }
+                        if (r.getSourceMac() != null && !r.getSourceMac().isBlank()) {
+                            byte[] pseudoSrc = ctx.getPseudonymMac(r.getSourceMac());
+                            System.arraycopy(pseudoSrc, 0, data, 6, 6);
+                        }
+
+                        // ARP Packet Pseudonymization (EtherType 0x0806)
+                        if (etherType == 0x0806 && data.length >= ethHeaderLen + 28) {
+                            int hType = ((data[ethHeaderLen] & 0xFF) << 8) | (data[ethHeaderLen + 1] & 0xFF);
+                            int pType = ((data[ethHeaderLen + 2] & 0xFF) << 8) | (data[ethHeaderLen + 3] & 0xFF);
+                            int hLen = data[ethHeaderLen + 4] & 0xFF;
+                            int pLen = data[ethHeaderLen + 5] & 0xFF;
+
+                            if (hType == 1 && pType == 0x0800 && hLen == 6 && pLen == 4) {
+                                // Sender MAC (bytes 8-13 from ARP start)
+                                byte[] origSenderMac = Arrays.copyOfRange(data, ethHeaderLen + 8, ethHeaderLen + 14);
+                                byte[] pseudoSenderMac = ctx.getPseudonymMac(formatMac(origSenderMac));
+                                System.arraycopy(pseudoSenderMac, 0, data, ethHeaderLen + 8, 6);
+
+                                // Sender IP (bytes 14-17 from ARP start)
+                                byte[] origSenderIp = Arrays.copyOfRange(data, ethHeaderLen + 14, ethHeaderLen + 18);
+                                byte[] pseudoSenderIp = ctx.getPseudonymIpv4(formatIpv4(origSenderIp));
+                                System.arraycopy(pseudoSenderIp, 0, data, ethHeaderLen + 14, 4);
+
+                                // Target MAC (bytes 18-23 from ARP start)
+                                byte[] origTargetMac = Arrays.copyOfRange(data, ethHeaderLen + 18, ethHeaderLen + 24);
+                                byte[] pseudoTargetMac = ctx.getPseudonymMac(formatMac(origTargetMac));
+                                System.arraycopy(pseudoTargetMac, 0, data, ethHeaderLen + 18, 6);
+
+                                // Target IP (bytes 24-27 from ARP start)
+                                byte[] origTargetIp = Arrays.copyOfRange(data, ethHeaderLen + 24, ethHeaderLen + 28);
+                                byte[] pseudoTargetIp = ctx.getPseudonymIpv4(formatIpv4(origTargetIp));
+                                System.arraycopy(pseudoTargetIp, 0, data, ethHeaderLen + 24, 4);
+                            }
+                        }
+                    }
+
+                    // 2. IP Layer Pseudonymization
+                    int ipOffset = resolveIpOffset(data, linkType);
+                    if (ipOffset >= 0) {
+                        if (data.length < ipOffset + 20) {
+                            skipReasons.add(String.format("Frame #%d: Truncated IP header skipped to prevent identity leak", r.getId()));
+                            continue;
+                        }
+                        int version = (data[ipOffset] >> 4) & 0x0F;
+                        if (version == 4) {
+                            if (r.getSourceIp() != null && !r.getSourceIp().isBlank()) {
+                                byte[] pseudoSrcIp = ctx.getPseudonymIpv4(r.getSourceIp());
+                                System.arraycopy(pseudoSrcIp, 0, data, ipOffset + 12, 4);
+                            }
+                            if (r.getDestIp() != null && !r.getDestIp().isBlank()) {
+                                byte[] pseudoDstIp = ctx.getPseudonymIpv4(r.getDestIp());
+                                System.arraycopy(pseudoDstIp, 0, data, ipOffset + 16, 4);
+                            }
+                        } else if (version == 6) {
+                            if (data.length < ipOffset + 40) {
+                                skipReasons.add(String.format("Frame #%d: Truncated IPv6 header skipped to prevent identity leak", r.getId()));
+                                continue;
+                            }
+                            if (r.getSourceIp() != null && !r.getSourceIp().isBlank()) {
+                                byte[] pseudoSrcIpv6 = ctx.getPseudonymIpv6(r.getSourceIp());
+                                System.arraycopy(pseudoSrcIpv6, 0, data, ipOffset + 8, 16);
+                            }
+                            if (r.getDestIp() != null && !r.getDestIp().isBlank()) {
+                                byte[] pseudoDstIpv6 = ctx.getPseudonymIpv6(r.getDestIp());
+                                System.arraycopy(pseudoDstIpv6, 0, data, ipOffset + 24, 16);
+                            }
+                        }
+                    }
+
+                    // 3. Recalculate checksums with pseudonymized addresses
+                    updateHeadersAndChecksums(data, linkType);
+                    sanitizedPackets.add(new RawPacket(r.getTimestamp(), data, data.length, linkType));
+                }
+            } catch (AnonymizationCapacityException e) {
+                // Safe cancellation: abort export to prevent identity reuse or collision
+                skipReasons.add("Anonymization aborted: " + e.getMessage());
+                return new SanitizationResult(Collections.emptyList(), originalCount, 0, originalCount, skipReasons, transformations);
+            }
+        } else if (profile == ExportProfile.HEADERS_ONLY) {
+            transformations.add("Stripped application payloads to 0 bytes");
+            transformations.add("Preserved original link, network, and transport headers");
+            transformations.add("Recalculated IPv4, TCP, and UDP checksums");
+
+            for (PacketRecord r : records) {
+                sanitizedPackets.add(sanitizeHeadersOnly(r));
+            }
+        } else {
+            // CREDENTIAL_SANITIZED
+            transformations.add("Redacted sensitive credential payloads (HTTP Basic/Bearer/Forms, FTP, Telnet, SMTP, POP3, IMAP)");
+            transformations.add("Preserved unaffected payload bytes and network headers");
+            transformations.add("Recalculated IPv4 and Transport checksums for redacted frames");
+
+            for (PacketRecord r : records) {
+                sanitizedPackets.add(sanitizeRecord(r));
             }
         }
-        return sanitized;
+
+        int skipped = originalCount - sanitizedPackets.size();
+        return new SanitizationResult(sanitizedPackets, originalCount, sanitizedPackets.size(), skipped, skipReasons, transformations);
+    }
+
+    /**
+     * Strict variant that throws AnonymizationCapacityException instead of returning a cancelled result.
+     */
+    public static SanitizationResult sanitizePacketsDetailedStrict(List<PacketRecord> records, ExportProfile profile, int maxCapacity) {
+        if (profile == ExportProfile.ANONYMIZED_HEADERS_ONLY) {
+            AnonymizerContext ctx = new AnonymizerContext(maxCapacity);
+            // Verify capacity proactively or let AnonymizationCapacityException propagate
+            for (PacketRecord r : records) {
+                if (r.getSourceIp() != null) ctx.getPseudonymIpv4(r.getSourceIp());
+                if (r.getDestIp() != null) ctx.getPseudonymIpv4(r.getDestIp());
+                if (r.getSourceMac() != null) ctx.getPseudonymMac(r.getSourceMac());
+                if (r.getDestMac() != null) ctx.getPseudonymMac(r.getDestMac());
+            }
+        }
+        return sanitizePacketsDetailed(records, profile, maxCapacity);
     }
 
     /**
@@ -84,86 +300,233 @@ public final class ExportSanitizer {
     }
 
     /**
-     * Strips payloads and consistently pseudonymizes IPv4 and MAC addresses across all exported packets.
+     * Backward-compatible alias for sanitizeAnonymized.
      */
     public static List<RawPacket> sanitizeAnonymized(List<PacketRecord> records) {
-        if (records == null) return List.of();
-        List<RawPacket> list = new ArrayList<>(records.size());
-        AnonymizerContext ctx = new AnonymizerContext();
-
-        for (PacketRecord r : records) {
-            byte[] originalRaw = r.getRawBytes();
-            int linkType = r.getLinkType();
-            int payloadOffset = r.getPayloadOffset();
-            int payloadLength = r.getPayloadLength();
-
-            byte[] data;
-            if (payloadOffset > 0 && payloadLength > 0 && payloadOffset <= originalRaw.length) {
-                data = new byte[payloadOffset];
-                System.arraycopy(originalRaw, 0, data, 0, payloadOffset);
-            } else {
-                data = originalRaw.clone();
-            }
-
-            // 1. Pseudonymize Ethernet MACs if applicable
-            if (linkType == 1 && data.length >= 14) {
-                if (r.getDestMac() != null && !r.getDestMac().isBlank()) {
-                    byte[] pseudoDst = ctx.getPseudonymMac(r.getDestMac());
-                    System.arraycopy(pseudoDst, 0, data, 0, 6);
-                }
-                if (r.getSourceMac() != null && !r.getSourceMac().isBlank()) {
-                    byte[] pseudoSrc = ctx.getPseudonymMac(r.getSourceMac());
-                    System.arraycopy(pseudoSrc, 0, data, 6, 6);
-                }
-            }
-
-            // 2. Pseudonymize IPv4 addresses if applicable
-            int ipOffset = resolveIpOffset(data, linkType);
-            if (ipOffset >= 0 && data.length >= ipOffset + 20) {
-                int version = (data[ipOffset] >> 4) & 0x0F;
-                if (version == 4) {
-                    if (r.getSourceIp() != null && !r.getSourceIp().isBlank()) {
-                        byte[] pseudoSrcIp = ctx.getPseudonymIp(r.getSourceIp());
-                        System.arraycopy(pseudoSrcIp, 0, data, ipOffset + 12, 4);
-                    }
-                    if (r.getDestIp() != null && !r.getDestIp().isBlank()) {
-                        byte[] pseudoDstIp = ctx.getPseudonymIp(r.getDestIp());
-                        System.arraycopy(pseudoDstIp, 0, data, ipOffset + 16, 4);
-                    }
-                }
-            }
-
-            // 3. Recalculate checksums with pseudonymized addresses
-            updateHeadersAndChecksums(data, linkType);
-            list.add(new RawPacket(r.getTimestamp(), data, data.length, linkType));
-        }
-
-        return list;
+        return sanitizePackets(records, ExportProfile.ANONYMIZED_HEADERS_ONLY);
     }
 
-    private static final class AnonymizerContext {
-        private final Map<String, byte[]> ipMap = new HashMap<>();
-        private final Map<String, byte[]> macMap = new HashMap<>();
-        private int nextIpIndex = 1;
-        private int nextMacIndex = 1;
+    static final class AnonymizerContext {
+        public static final int DEFAULT_MAX_CAPACITY = 500_000;
 
-        byte[] getPseudonymIp(String ipStr) {
-            return ipMap.computeIfAbsent(ipStr, k -> {
-                int idx = nextIpIndex++;
-                byte b3 = (byte) ((idx >> 8) & 0xFF);
-                byte b4 = (byte) (idx & 0xFF);
-                return new byte[] { 10, 0, b3, b4 };
-            });
+        private final int maxCapacity;
+        private final SecureRandom rng = new SecureRandom();
+        private final Map<String, byte[]> ipv4Map = new HashMap<>();
+        private final Map<String, byte[]> ipv6Map = new HashMap<>();
+        private final Map<String, byte[]> macMap = new HashMap<>();
+
+        private final Set<Integer> allocatedIpv4 = new HashSet<>();
+        private final Set<Long> allocatedMac = new HashSet<>();
+
+        // Randomized fresh starting offsets per export context
+        private final int ipv4BaseOffset;
+        private final long macBaseOffset;
+        private final byte[] ipv6GlobalId = new byte[5];
+
+        private int nextIpv4Index = 1;
+        private int nextMacIndex = 1;
+        private int nextIpv6Index = 1;
+
+        AnonymizerContext() {
+            this(DEFAULT_MAX_CAPACITY);
+        }
+
+        AnonymizerContext(int maxCapacity) {
+            this.maxCapacity = Math.max(1, maxCapacity);
+            // 24-bit base offset for IPv4 within 10.0.0.0/8
+            this.ipv4BaseOffset = rng.nextInt(0x00FD0000) + 1;
+            // 40-bit base offset for MAC
+            this.macBaseOffset = (rng.nextLong() & 0x0000007FFFFFFFL) + 1;
+            // 40-bit RFC 4193 random global ID for IPv6 ULA
+            rng.nextBytes(ipv6GlobalId);
+        }
+
+        public int getMaxCapacity() {
+            return maxCapacity;
+        }
+
+        byte[] getPseudonymIpv4(String ipStr) {
+            if (ipStr == null || ipStr.isBlank()) return new byte[]{10, 0, 0, 1};
+
+            // 1. Unspecified address 0.0.0.0
+            if ("0.0.0.0".equals(ipStr)) {
+                return new byte[]{0, 0, 0, 0};
+            }
+
+            // 2. Limited broadcast 255.255.255.255
+            if ("255.255.255.255".equals(ipStr)) {
+                return new byte[]{(byte) 255, (byte) 255, (byte) 255, (byte) 255};
+            }
+
+            // 3. IPv4 Multicast 224.0.0.0/4 (224.0.0.0 - 239.255.255.255)
+            try {
+                String[] parts = ipStr.split("\\.");
+                if (parts.length == 4) {
+                    int first = Integer.parseInt(parts[0]);
+                    if (first >= 224 && first <= 239) {
+                        return new byte[]{
+                                (byte) first,
+                                (byte) Integer.parseInt(parts[1]),
+                                (byte) Integer.parseInt(parts[2]),
+                                (byte) Integer.parseInt(parts[3])
+                        };
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            byte[] cached = ipv4Map.get(ipStr);
+            if (cached != null) return cached;
+
+            if (ipv4Map.size() >= maxCapacity) {
+                throw new AnonymizationCapacityException(
+                        "IPv4 pseudonymization capacity limit (" + maxCapacity + ") reached. Export halted to prevent identity reuse.");
+            }
+
+            // Generate unique 24-bit pseudonym in 10.0.0.0/8
+            int candidate = (ipv4BaseOffset + nextIpv4Index++) & 0x00FFFFFF;
+            if (candidate == 0 || candidate == 0x00FFFFFF) {
+                candidate = (nextIpv4Index++) & 0x00FFFFFF;
+                if (candidate == 0) candidate = 1;
+            }
+
+            int attempts = 0;
+            while (allocatedIpv4.contains(candidate)) {
+                candidate = (candidate + 1) & 0x00FFFFFF;
+                if (candidate == 0 || candidate == 0x00FFFFFF) candidate = 1;
+                attempts++;
+                if (attempts > 0x00FFFFFF) {
+                    throw new AnonymizationCapacityException("IPv4 address space fully exhausted.");
+                }
+            }
+
+            allocatedIpv4.add(candidate);
+            byte b2 = (byte) ((candidate >> 16) & 0xFF);
+            byte b3 = (byte) ((candidate >> 8) & 0xFF);
+            byte b4 = (byte) (candidate & 0xFF);
+            byte[] pseudo = new byte[]{10, b2, b3, b4};
+            ipv4Map.put(ipStr, pseudo);
+            return pseudo;
         }
 
         byte[] getPseudonymMac(String macStr) {
-            return macMap.computeIfAbsent(macStr, k -> {
-                int idx = nextMacIndex++;
-                byte b5 = (byte) ((idx >> 8) & 0xFF);
-                byte b6 = (byte) (idx & 0xFF);
-                return new byte[] { 0x02, 0x00, 0x00, 0x00, b5, b6 };
-            });
+            if (macStr == null || macStr.isBlank()) return new byte[]{0x02, 0, 0, 0, 0, 1};
+
+            String normalized = macStr.toLowerCase().trim();
+
+            // 1. Broadcast MAC ff:ff:ff:ff:ff:ff
+            if ("ff:ff:ff:ff:ff:ff".equals(normalized)) {
+                return new byte[]{(byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF};
+            }
+
+            // 2. Unspecified MAC 00:00:00:00:00:00
+            if ("00:00:00:00:00:00".equals(normalized)) {
+                return new byte[]{0, 0, 0, 0, 0, 0};
+            }
+
+            // 3. Multicast MACs (least significant bit of first octet is 1, e.g. 01:00:5e:xx or 33:33:xx)
+            try {
+                String[] parts = normalized.split("[:-]");
+                if (parts.length == 6) {
+                    int octet0 = Integer.parseInt(parts[0], 16);
+                    if ((octet0 & 0x01) == 1) {
+                        byte[] m = new byte[6];
+                        for (int i = 0; i < 6; i++) {
+                            m[i] = (byte) Integer.parseInt(parts[i], 16);
+                        }
+                        return m;
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            byte[] cached = macMap.get(normalized);
+            if (cached != null) return cached;
+
+            if (macMap.size() >= maxCapacity) {
+                throw new AnonymizationCapacityException(
+                        "MAC pseudonymization capacity limit (" + maxCapacity + ") reached. Export halted to prevent identity reuse.");
+            }
+
+            long candidate = (macBaseOffset + nextMacIndex++) & 0x000000FFFFFFFFFFL;
+            if (candidate == 0) candidate = 1;
+
+            int attempts = 0;
+            while (allocatedMac.contains(candidate)) {
+                candidate = (candidate + 1) & 0x000000FFFFFFFFFFL;
+                if (candidate == 0) candidate = 1;
+                attempts++;
+                if (attempts > 1_000_000) {
+                    throw new AnonymizationCapacityException("MAC address space collision limit reached.");
+                }
+            }
+
+            allocatedMac.add(candidate);
+            byte b2 = (byte) ((candidate >> 32) & 0xFF);
+            byte b3 = (byte) ((candidate >> 24) & 0xFF);
+            byte b4 = (byte) ((candidate >> 16) & 0xFF);
+            byte b5 = (byte) ((candidate >> 8) & 0xFF);
+            byte b6 = (byte) (candidate & 0xFF);
+
+            // 0x02 enforces IEEE 802 Locally Administered (b1=1) and Unicast (b0=0)
+            byte[] pseudo = new byte[]{0x02, b2, b3, b4, b5, b6};
+            macMap.put(normalized, pseudo);
+            return pseudo;
         }
+
+        byte[] getPseudonymIpv6(String ipStr) {
+            if (ipStr == null || ipStr.isBlank()) {
+                byte[] d = new byte[16];
+                d[0] = (byte) 0xFD;
+                d[15] = 1;
+                return d;
+            }
+
+            String normalized = ipStr.toLowerCase().trim();
+
+            // 1. Unspecified IPv6 ::
+            if ("::".equals(normalized) || "0:0:0:0:0:0:0:0".equals(normalized)) {
+                return new byte[16];
+            }
+
+            // 2. Multicast IPv6 ff00::/8
+            if (normalized.startsWith("ff") || normalized.startsWith("FF")) {
+                try {
+                    java.net.InetAddress addr = java.net.InetAddress.getByName(ipStr);
+                    return addr.getAddress();
+                } catch (Exception ignored) {}
+            }
+
+            byte[] cached = ipv6Map.get(normalized);
+            if (cached != null) return cached;
+
+            if (ipv6Map.size() >= maxCapacity) {
+                throw new AnonymizationCapacityException(
+                        "IPv6 pseudonymization capacity limit (" + maxCapacity + ") reached. Export halted to prevent identity reuse.");
+            }
+
+            int idx = nextIpv6Index++;
+            byte[] v6 = new byte[16];
+            v6[0] = (byte) 0xFD; // RFC 4193 ULA
+            System.arraycopy(ipv6GlobalId, 0, v6, 1, 5); // 40-bit random Global ID
+            v6[6] = 0; // Subnet ID
+            v6[7] = 1;
+            v6[12] = (byte) ((idx >> 24) & 0xFF);
+            v6[13] = (byte) ((idx >> 16) & 0xFF);
+            v6[14] = (byte) ((idx >> 8) & 0xFF);
+            v6[15] = (byte) (idx & 0xFF);
+
+            ipv6Map.put(normalized, v6);
+            return v6;
+        }
+    }
+
+    private static String formatMac(byte[] b) {
+        if (b == null || b.length < 6) return "00:00:00:00:00:00";
+        return String.format("%02x:%02x:%02x:%02x:%02x:%02x", b[0], b[1], b[2], b[3], b[4], b[5]);
+    }
+
+    private static String formatIpv4(byte[] b) {
+        if (b == null || b.length < 4) return "0.0.0.0";
+        return (b[0] & 0xFF) + "." + (b[1] & 0xFF) + "." + (b[2] & 0xFF) + "." + (b[3] & 0xFF);
     }
 
     /**
@@ -290,19 +653,33 @@ public final class ExportSanitizer {
     }
 
     private static int resolveIpOffset(byte[] data, int linkType) {
+        if (data == null) return -1;
         if (linkType == 1) { // Ethernet
-            if (data.length >= 18 && (data[12] & 0xFF) == 0x81 && (data[13] & 0xFF) == 0x00) {
-                return 18; // 802.1Q VLAN
+            if (data.length < 14) return -1;
+            int etherType = ((data[12] & 0xFF) << 8) | (data[13] & 0xFF);
+            if (etherType == 0x8100) { // 802.1Q VLAN
+                if (data.length < 18) return -1;
+                int vlanType = ((data[16] & 0xFF) << 8) | (data[17] & 0xFF);
+                if (vlanType == 0x0800 || vlanType == 0x86DD) return 18;
+                return -1;
             }
-            return 14;
+            if (etherType == 0x0800 || etherType == 0x86DD) return 14;
+            return -1;
         } else if (linkType == 113) { // Linux cooked SLL
-            return 16;
-        } else if (linkType == 12) { // Raw IP
-            return 0;
+            if (data.length < 16) return -1;
+            int proto = ((data[14] & 0xFF) << 8) | (data[15] & 0xFF);
+            if (proto == 0x0800 || proto == 0x86DD) return 16;
+            return -1;
+        } else if (linkType == 12 || linkType == 101) { // Raw IP
+            if (data.length < 1) return -1;
+            int ver = (data[0] >> 4) & 0x0F;
+            if (ver == 4 || ver == 6) return 0;
+            return -1;
         } else if (linkType == 0) { // BSD loopback
+            if (data.length < 4) return -1;
             return 4;
         }
-        return 14;
+        return -1;
     }
 
     /**
@@ -348,10 +725,13 @@ public final class ExportSanitizer {
         // Transport header + payload
         int i = transportOffset;
         int end = transportOffset + length;
+
         while (i < end - 1) {
-            sum += ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+            int word = ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+            sum += word;
             i += 2;
         }
+
         if (i < end) {
             sum += ((data[i] & 0xFF) << 8);
         }
@@ -366,28 +746,31 @@ public final class ExportSanitizer {
     private static int computeTcpUdpChecksumIpv6(byte[] data, int ipOffset, int transportOffset, int length, int proto) {
         long sum = 0;
 
-        // IPv6 Pseudo-Header (RFC 8200 Section 8.1):
-        // Source Address (16 bytes)
+        // IPv6 Pseudo-Header:
+        // Source IPv6 (16 bytes)
         for (int i = 0; i < 16; i += 2) {
             sum += ((data[ipOffset + 8 + i] & 0xFF) << 8) | (data[ipOffset + 9 + i] & 0xFF);
         }
-        // Destination Address (16 bytes)
+        // Destination IPv6 (16 bytes)
         for (int i = 0; i < 16; i += 2) {
             sum += ((data[ipOffset + 24 + i] & 0xFF) << 8) | (data[ipOffset + 25 + i] & 0xFF);
         }
-        // Upper-Layer Packet Length (32-bit uint)
+        // Upper-Layer Packet Length (4 bytes in IPv6 pseudo-header)
         sum += (length >> 16) & 0xFFFF;
         sum += length & 0xFFFF;
-        // Next Header (32-bit uint with top 24 zero bits)
+        // Next Header / Protocol (4 bytes in IPv6 pseudo-header)
         sum += proto;
 
         // Transport header + payload
         int i = transportOffset;
         int end = transportOffset + length;
+
         while (i < end - 1) {
-            sum += ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+            int word = ((data[i] & 0xFF) << 8) | (data[i + 1] & 0xFF);
+            sum += word;
             i += 2;
         }
+
         if (i < end) {
             sum += ((data[i] & 0xFF) << 8);
         }
@@ -400,10 +783,8 @@ public final class ExportSanitizer {
     }
 
     private static boolean isSameBytes(byte[] a, byte[] b) {
-        if (a.length != b.length) return false;
-        for (int i = 0; i < a.length; i++) {
-            if (a[i] != b[i]) return false;
-        }
-        return true;
+        if (a == b) return true;
+        if (a == null || b == null || a.length != b.length) return false;
+        return Arrays.equals(a, b);
     }
 }

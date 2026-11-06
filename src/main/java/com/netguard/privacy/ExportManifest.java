@@ -11,7 +11,8 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * Manifest metadata document generated alongside privacy-safe PCAP exports.
+ * Manifest metadata document generated alongside privacy-safe PCAP exports,
+ * recording cryptographic hashes, transformation logs, and skipped packet counts.
  */
 public final class ExportManifest {
     private final String exportId;
@@ -20,25 +21,39 @@ public final class ExportManifest {
     private final Instant generatedAt;
     private final int originalPacketCount;
     private final int exportedPacketCount;
+    private final int skippedPacketCount;
     private final long originalBytes;
     private final long exportedBytes;
     private final String sha256Checksum;
     private final List<String> transformations;
+    private final List<String> skipReasons;
 
     public ExportManifest(String exportId, String sessionId, String profileName,
                           Instant generatedAt, int originalPacketCount, int exportedPacketCount,
                           long originalBytes, long exportedBytes, String sha256Checksum,
                           List<String> transformations) {
-        this.exportId = exportId;
-        this.sessionId = sessionId;
-        this.profileName = profileName;
+        this(exportId, sessionId, profileName, generatedAt, originalPacketCount, exportedPacketCount,
+                Math.max(0, originalPacketCount - exportedPacketCount), originalBytes, exportedBytes,
+                sha256Checksum, transformations, Collections.emptyList());
+    }
+
+    public ExportManifest(String exportId, String sessionId, String profileName,
+                          Instant generatedAt, int originalPacketCount, int exportedPacketCount,
+                          int skippedPacketCount, long originalBytes, long exportedBytes,
+                          String sha256Checksum, List<String> transformations,
+                          List<String> skipReasons) {
+        this.exportId = exportId != null ? exportId : "";
+        this.sessionId = sessionId != null ? sessionId : "";
+        this.profileName = profileName != null ? profileName : "";
         this.generatedAt = generatedAt != null ? generatedAt : Instant.now();
         this.originalPacketCount = originalPacketCount;
         this.exportedPacketCount = exportedPacketCount;
+        this.skippedPacketCount = skippedPacketCount;
         this.originalBytes = originalBytes;
         this.exportedBytes = exportedBytes;
         this.sha256Checksum = sha256Checksum != null ? sha256Checksum : "";
         this.transformations = transformations != null ? List.copyOf(transformations) : Collections.emptyList();
+        this.skipReasons = skipReasons != null ? List.copyOf(skipReasons) : Collections.emptyList();
     }
 
     public String toJson() {
@@ -50,16 +65,27 @@ public final class ExportManifest {
         sb.append("  \"generatedAt\": \"").append(generatedAt.toString()).append("\",\n");
         sb.append("  \"originalPacketCount\": ").append(originalPacketCount).append(",\n");
         sb.append("  \"exportedPacketCount\": ").append(exportedPacketCount).append(",\n");
+        sb.append("  \"skippedPacketCount\": ").append(skippedPacketCount).append(",\n");
         sb.append("  \"originalBytes\": ").append(originalBytes).append(",\n");
         sb.append("  \"exportedBytes\": ").append(exportedBytes).append(",\n");
         sb.append("  \"sha256Checksum\": \"").append(sha256Checksum).append("\",\n");
+
         sb.append("  \"transformations\": [\n");
         for (int i = 0; i < transformations.size(); i++) {
             sb.append("    \"").append(transformations.get(i).replace("\"", "\\\"")).append("\"");
             if (i < transformations.size() - 1) sb.append(",");
             sb.append("\n");
         }
+        sb.append("  ],\n");
+
+        sb.append("  \"skipReasons\": [\n");
+        for (int i = 0; i < skipReasons.size(); i++) {
+            sb.append("    \"").append(skipReasons.get(i).replace("\"", "\\\"")).append("\"");
+            if (i < skipReasons.size() - 1) sb.append(",");
+            sb.append("\n");
+        }
         sb.append("  ]\n");
+
         sb.append("}\n");
         return sb.toString();
     }
@@ -94,8 +120,10 @@ public final class ExportManifest {
     public Instant getGeneratedAt() { return generatedAt; }
     public int getOriginalPacketCount() { return originalPacketCount; }
     public int getExportedPacketCount() { return exportedPacketCount; }
+    public int getSkippedPacketCount() { return skippedPacketCount; }
     public long getOriginalBytes() { return originalBytes; }
     public long getExportedBytes() { return exportedBytes; }
     public String getSha256Checksum() { return sha256Checksum; }
     public List<String> getTransformations() { return transformations; }
+    public List<String> getSkipReasons() { return skipReasons; }
 }

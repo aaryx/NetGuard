@@ -1,5 +1,8 @@
 package com.netguard.ui;
 
+import com.netguard.analysis.AlertAggregator;
+import com.netguard.analysis.ConversationTracker;
+import com.netguard.analysis.HostProfileTracker;
 import com.netguard.analysis.PacketFilter;
 import com.netguard.analysis.SessionSnapshot;
 import com.netguard.analysis.StreamReassembler;
@@ -7,6 +10,7 @@ import com.netguard.capture.CaptureService;
 import com.netguard.capture.InterfaceProvider;
 import com.netguard.capture.LiveCaptureSource;
 import com.netguard.capture.PcapFileService;
+import com.netguard.capture.RawPacket;
 import com.netguard.config.AppSettings;
 import com.netguard.filter.FilterParseException;
 import com.netguard.model.*;
@@ -23,6 +27,7 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
 import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
 import javafx.geometry.Pos;
 import javafx.scene.chart.*;
 import javafx.scene.control.*;
@@ -135,7 +140,13 @@ public final class MainController {
     private final ObservableList<Alert> alertList = FXCollections.observableArrayList();
     private FilteredList<Alert> filteredAlerts;
     private TableView<Alert> alertsTable;
+    private final ObservableList<AlertAggregator.IncidentGroup> incidentList = FXCollections.observableArrayList();
+    private FilteredList<AlertAggregator.IncidentGroup> filteredIncidents;
+    private TableView<AlertAggregator.IncidentGroup> incidentTable;
+    private final ObservableList<AlertAggregator.TimelineEvent> timelineList = FXCollections.observableArrayList();
+    private TableView<AlertAggregator.TimelineEvent> timelineTable;
     private ComboBox<String> alertSeverityCombo;
+    private ComboBox<String> alertViewModeCombo;
 
     // Dashboard Charts
     private PieChart protoPieChart;
@@ -191,9 +202,14 @@ public final class MainController {
         root = new BorderPane();
         root.setStyle("-fx-background-color: #0f172a;");
 
-        // 1. Top Toolbar
+        // 1. Top Toolbar (wrapped in ScrollPane for full reachability at small window sizes)
         ToolBar toolBar = createToolbar();
-        root.setTop(toolBar);
+        ScrollPane toolbarScroll = new ScrollPane(toolBar);
+        toolbarScroll.setFitToHeight(true);
+        toolbarScroll.setVbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        toolbarScroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.AS_NEEDED);
+        toolbarScroll.setStyle("-fx-background: transparent; -fx-background-color: transparent; -fx-padding: 0;");
+        root.setTop(toolbarScroll);
 
         // 2. Main Tabs
         TabPane tabPane = new TabPane();
@@ -278,15 +294,49 @@ public final class MainController {
 
         filterPresetsCombo = new ComboBox<>();
         filterPresetsCombo.getItems().addAll(
-                "Filter Presets...",
+                "Filter Presets & Suggestions...",
                 "Insecure Protocols (FTP, Telnet, HTTP)",
-                "High/Critical Alerts",
-                "TCP SYN Packets",
-                "DNS Traffic",
-                "HTTP Plaintext",
+                "High / Critical Alerts",
+                "TCP SYN Handshakes",
+                "TCP RST Resets",
+                "DNS Queries & Responses",
+                "TLS Handshakes",
+                "Local Outgoing Traffic",
+                "Incoming Traffic to Local Host",
                 "Bookmarked Packets"
         );
-        filterPresetsCombo.setValue("Filter Presets...");
+        filterPresetsCombo.setValue("Filter Presets & Suggestions...");
+        filterPresetsCombo.setOnAction(e -> {
+            String sel = filterPresetsCombo.getValue();
+            if (sel == null || sel.startsWith("Filter Presets")) return;
+            switch (sel) {
+                case "Insecure Protocols (FTP, Telnet, HTTP)" -> structuredFilterField.setText("proto in [\"FTP\", \"TELNET\", \"HTTP\"]");
+                case "High / Critical Alerts" -> structuredFilterField.setText("alert.severity == \"HIGH\"");
+                case "TCP SYN Handshakes" -> structuredFilterField.setText("tcp.flags.syn == 1 and tcp.flags.ack == 0");
+                case "TCP RST Resets" -> structuredFilterField.setText("tcp.flags.rst == 1");
+                case "DNS Queries & Responses" -> structuredFilterField.setText("proto == \"DNS\"");
+                case "TLS Handshakes" -> structuredFilterField.setText("proto == \"TLS\"");
+                case "Local Outgoing Traffic" -> structuredFilterField.setText("direction == \"OUTGOING\"");
+                case "Incoming Traffic to Local Host" -> structuredFilterField.setText("direction == \"INCOMING\"");
+                case "Bookmarked Packets" -> structuredFilterField.setText("bookmarked == true");
+            }
+            applyStructuredFilter();
+        });
+
+        // Context menu filter suggestions on structuredFilterField
+        ContextMenu filterSuggestions = new ContextMenu();
+        MenuItem sugIp = new MenuItem("Suggest: ip.addr == <IP>");
+        sugIp.setOnAction(e -> { structuredFilterField.setText("ip.addr == 192.168.1.1"); applyStructuredFilter(); });
+        MenuItem sugPort = new MenuItem("Suggest: port == <PORT>");
+        sugPort.setOnAction(e -> { structuredFilterField.setText("port == 443"); applyStructuredFilter(); });
+        MenuItem sugProto = new MenuItem("Suggest: proto == \"<PROTO>\"");
+        sugProto.setOnAction(e -> { structuredFilterField.setText("proto == \"TLS\""); applyStructuredFilter(); });
+        MenuItem sugDir = new MenuItem("Suggest: direction == \"OUTGOING\"");
+        sugDir.setOnAction(e -> { structuredFilterField.setText("direction == \"OUTGOING\""); applyStructuredFilter(); });
+        MenuItem sugText = new MenuItem("Suggest: contains \"<TEXT>\"");
+        sugText.setOnAction(e -> { structuredFilterField.setText("contains \"admin\""); applyStructuredFilter(); });
+        filterSuggestions.getItems().addAll(sugIp, sugPort, sugProto, sugDir, sugText);
+        structuredFilterField.setContextMenu(filterSuggestions);
 
         presentationPauseBtn = new ToggleButton("⏸ Pause");
         presentationPauseBtn.setTooltip(new Tooltip("Pause presentation table updates while capture continues (Ctrl+P)"));
@@ -459,7 +509,11 @@ public final class MainController {
                 new SeparatorMenuItem(),
                 copySafeItem
         );
-        packetTable.setContextMenu(ctx);
+        ctx.setOnShowing(e -> {
+            PacketRecord sel = packetTable.getSelectionModel().getSelectedItem();
+            boolean hasPayload = sel != null && sel.getRawBytes() != null && sel.getRawBytes().length > 0;
+            followStreamItem.setDisable(!hasPayload || (sel != null && sel.getProtocol() != Protocol.TCP));
+        });
         packetTable.setContextMenu(ctx);
 
         // Details SplitPane (Tree on Left, Hex on Right)
@@ -571,6 +625,15 @@ public final class MainController {
             }
         });
         ctx.getItems().addAll(followStream, filterFlow);
+        ctx.setOnShowing(e -> {
+            ConversationFlow sel = connectionTable.getSelectionModel().getSelectedItem();
+            boolean hasReassembler = captureService != null && captureService.getStreamReassembler() != null;
+            StreamReassembler.ConversationStream stream = (hasReassembler && sel != null)
+                    ? captureService.getStreamReassembler().getStream(sel.getIpA(), sel.getPortA(), sel.getIpB(), sel.getPortB())
+                    : null;
+            boolean hasStreamContent = stream != null && stream.getTotalBytes() > 0;
+            followStream.setDisable(!hasStreamContent);
+        });
         connectionTable.setContextMenu(ctx);
 
         connSearchField.textProperty().addListener((obs, oldVal, newVal) -> {
@@ -752,24 +815,35 @@ public final class MainController {
                     Label l = new Label(item);
                     boolean isError = "NXDOMAIN".equalsIgnoreCase(item) || "SERVFAIL".equalsIgnoreCase(item);
                     boolean isOk = "NOERROR".equalsIgnoreCase(item);
-                    l.setStyle("-fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 3; -fx-text-fill: white; " +
-                            (isError ? "-fx-background-color: #dc2626;" : (isOk ? "-fx-background-color: #059669;" : "-fx-background-color: #64748b;")));
+                    boolean isUnanswered = "UNANSWERED".equalsIgnoreCase(item);
+                    String bg = isError ? "-fx-background-color: #dc2626;" :
+                            (isOk ? "-fx-background-color: #059669;" :
+                            (isUnanswered ? "-fx-background-color: #d97706;" : "-fx-background-color: #64748b;"));
+                    l.setStyle("-fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 3; -fx-text-fill: white; " + bg);
                     setGraphic(l);
                     setText(null);
                 }
             }
         });
 
-        TableColumn<DnsTransaction, String> colClient = new TableColumn<>("Client IP");
-        colClient.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getClientIp()));
-        colClient.setPrefWidth(120);
+        TableColumn<DnsTransaction, String> colClient = new TableColumn<>("Client (Src)");
+        colClient.setCellValueFactory(d -> new SimpleStringProperty(
+                d.getValue().getClientPort() > 0 ?
+                        d.getValue().getClientIp() + ":" + d.getValue().getClientPort() :
+                        d.getValue().getClientIp()));
+        colClient.setPrefWidth(140);
 
-        TableColumn<DnsTransaction, String> colServer = new TableColumn<>("Server IP");
-        colServer.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getServerIp()));
-        colServer.setPrefWidth(120);
+        TableColumn<DnsTransaction, String> colServer = new TableColumn<>("Server (Dst)");
+        colServer.setCellValueFactory(d -> new SimpleStringProperty(
+                d.getValue().getServerPort() > 0 ?
+                        d.getValue().getServerIp() + ":" + d.getValue().getServerPort() :
+                        d.getValue().getServerIp()));
+        colServer.setPrefWidth(140);
 
         TableColumn<DnsTransaction, String> colLatency = new TableColumn<>("Latency");
-        colLatency.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getLatencyMs() != null ? d.getValue().getLatencyMs() + " ms" : "Pending"));
+        colLatency.setCellValueFactory(d -> new SimpleStringProperty(
+                d.getValue().getLatencyMs() != null ? d.getValue().getLatencyMs() + " ms" :
+                        (d.getValue().isUnanswered() ? "Timeout" : "Pending")));
         colLatency.setPrefWidth(80);
 
         TableColumn<DnsTransaction, String> colAnswers = new TableColumn<>("Resolved Answers");
@@ -897,15 +971,24 @@ public final class MainController {
         filterBar.setPadding(new Insets(4, 8, 4, 8));
         filterBar.setStyle("-fx-background-color: #1e293b; -fx-background-radius: 4px;");
 
+        alertViewModeCombo = new ComboBox<>();
+        alertViewModeCombo.getItems().addAll("Incidents (Grouped)", "All Alerts (Flat)");
+        alertViewModeCombo.setValue("Incidents (Grouped)");
+
         alertSeverityCombo = new ComboBox<>();
         alertSeverityCombo.getItems().addAll("ALL Severities", "HIGH", "MEDIUM", "LOW");
         alertSeverityCombo.setValue("ALL Severities");
 
-        Label hint = new Label("Double-click any alert to navigate to and inspect its associated packet.");
+        Label hint = new Label("Double-click an incident or timeline row to navigate to its associated packet.");
         hint.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
 
-        filterBar.getChildren().addAll(new Label("Severity:"), alertSeverityCombo, hint);
+        filterBar.getChildren().addAll(
+                new Label("View:"), alertViewModeCombo,
+                new Label("Severity:"), alertSeverityCombo,
+                hint
+        );
 
+        // --- Flat Alerts Table ---
         filteredAlerts = new FilteredList<>(alertList, a -> true);
         alertsTable = new TableView<>(filteredAlerts);
         alertsTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
@@ -1018,7 +1101,253 @@ public final class MainController {
         alertCtx.getItems().addAll(ackItem, reviewedItem, fpItem, new SeparatorMenuItem(), editNotesItem);
         alertsTable.setContextMenu(alertCtx);
 
-        box.getChildren().addAll(filterBar, alertsTable);
+        // --- Incident Groups Table ---
+        filteredIncidents = new FilteredList<>(incidentList, g -> true);
+        incidentTable = new TableView<>(filteredIncidents);
+        incidentTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncSev = new TableColumn<>("Severity");
+        colIncSev.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getSeverity().getLabel()));
+        colIncSev.setPrefWidth(75);
+        colIncSev.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    Label l = new Label(item);
+                    l.setStyle("-fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 3; -fx-text-fill: white; " +
+                            (item.equalsIgnoreCase("High") ? "-fx-background-color: #dc2626;" :
+                             item.equalsIgnoreCase("Medium") ? "-fx-background-color: #d97706;" : "-fx-background-color: #2563eb;"));
+                    setGraphic(l);
+                    setText(null);
+                }
+            }
+        });
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncReview = new TableColumn<>("Status");
+        colIncReview.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getReviewStatus().getDisplay()));
+        colIncReview.setPrefWidth(95);
+        colIncReview.setCellFactory(col -> new TableCell<>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    Label l = new Label(item);
+                    String color = switch (item.toLowerCase()) {
+                        case "acknowledged" -> "#f59e0b";
+                        case "reviewed" -> "#10b981";
+                        case "false positive" -> "#6b7280";
+                        default -> "#ef4444";
+                    };
+                    l.setStyle("-fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 3; -fx-text-fill: white; -fx-background-color: " + color + ";");
+                    setGraphic(l);
+                    setText(null);
+                }
+            }
+        });
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncId = new TableColumn<>("Incident ID");
+        colIncId.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getGroupId()));
+        colIncId.setPrefWidth(85);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncTitle = new TableColumn<>("Title");
+        colIncTitle.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getTitle()));
+        colIncTitle.setPrefWidth(160);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncKey = new TableColumn<>("Grouping Key");
+        colIncKey.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getGroupingKey()));
+        colIncKey.setPrefWidth(140);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncEndpoints = new TableColumn<>("Affected Endpoints");
+        colIncEndpoints.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getAffectedEndpointsSummary()));
+        colIncEndpoints.setPrefWidth(130);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncCount = new TableColumn<>("Alerts");
+        colIncCount.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getAlertCount())));
+        colIncCount.setPrefWidth(55);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncFirst = new TableColumn<>("First Seen");
+        colIncFirst.setCellValueFactory(d -> new SimpleStringProperty(TIME_FMT.format(d.getValue().getFirstSeen())));
+        colIncFirst.setPrefWidth(80);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncLast = new TableColumn<>("Last Seen");
+        colIncLast.setCellValueFactory(d -> new SimpleStringProperty(TIME_FMT.format(d.getValue().getLastSeen())));
+        colIncLast.setPrefWidth(80);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncDur = new TableColumn<>("Duration");
+        colIncDur.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getDurationSeconds() + " s"));
+        colIncDur.setPrefWidth(65);
+
+        TableColumn<AlertAggregator.IncidentGroup, String> colIncNotes = new TableColumn<>("Notes");
+        colIncNotes.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getAnalystNotes()));
+        colIncNotes.setPrefWidth(120);
+
+        incidentTable.getColumns().addAll(colIncSev, colIncReview, colIncId, colIncTitle, colIncKey, colIncEndpoints, colIncCount, colIncFirst, colIncLast, colIncDur, colIncNotes);
+        VBox.setVgrow(incidentTable, Priority.ALWAYS);
+
+        // Timeline Table
+        timelineTable = new TableView<>(timelineList);
+        timelineTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<AlertAggregator.TimelineEvent, String> colTlTime = new TableColumn<>("Time");
+        colTlTime.setCellValueFactory(d -> new SimpleStringProperty(TIME_FMT.format(d.getValue().getTimestamp())));
+        colTlTime.setPrefWidth(85);
+
+        TableColumn<AlertAggregator.TimelineEvent, String> colTlPkt = new TableColumn<>("Packet #");
+        colTlPkt.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getPacketId())));
+        colTlPkt.setPrefWidth(65);
+
+        TableColumn<AlertAggregator.TimelineEvent, String> colTlSev = new TableColumn<>("Severity");
+        colTlSev.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getSeverity().getLabel()));
+        colTlSev.setPrefWidth(70);
+
+        TableColumn<AlertAggregator.TimelineEvent, String> colTlDesc = new TableColumn<>("Evidence / Description");
+        colTlDesc.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getDescription()));
+        colTlDesc.setPrefWidth(350);
+
+        timelineTable.getColumns().addAll(colTlTime, colTlPkt, colTlSev, colTlDesc);
+        timelineTable.setPrefHeight(150);
+
+        timelineTable.setRowFactory(tv -> {
+            TableRow<AlertAggregator.TimelineEvent> row = new TableRow<>();
+            row.setOnMouseClicked(event -> {
+                if (event.getClickCount() == 2 && !row.isEmpty()) {
+                    jumpToPacket(row.getItem().getPacketId());
+                }
+            });
+            return row;
+        });
+
+        // Incident Detail Header & Triage Controls
+        Label incidentDetailLabel = new Label("Select an incident to view investigation timeline and evidence summary.");
+        incidentDetailLabel.setStyle("-fx-text-fill: #cbd5e1; -fx-font-weight: bold;");
+
+        Button btnAck = new Button("Acknowledge");
+        btnAck.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) updateIncidentReview(sel, AlertReview.Status.ACKNOWLEDGED, sel.getAnalystNotes());
+        });
+        Button btnRev = new Button("Mark Reviewed");
+        btnRev.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) updateIncidentReview(sel, AlertReview.Status.REVIEWED, sel.getAnalystNotes());
+        });
+        Button btnFp = new Button("False Positive");
+        btnFp.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) updateIncidentReview(sel, AlertReview.Status.FALSE_POSITIVE, sel.getAnalystNotes());
+        });
+        Button btnNote = new Button("Edit Notes");
+        btnNote.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) {
+                TextInputDialog dlg = new TextInputDialog(sel.getAnalystNotes());
+                dlg.setTitle("Incident Analyst Notes");
+                dlg.setHeaderText("Enter investigation notes for Incident: " + sel.getGroupId());
+                dlg.setContentText("Notes:");
+                dlg.showAndWait().ifPresent(notes -> updateIncidentReview(sel, sel.getReviewStatus(), notes));
+            }
+        });
+
+        HBox triageBar = new HBox(8, incidentDetailLabel, new Region(), btnAck, btnRev, btnFp, btnNote);
+        triageBar.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(triageBar.getChildren().get(1), Priority.ALWAYS);
+        triageBar.setPadding(new Insets(4, 6, 4, 6));
+        triageBar.setStyle("-fx-background-color: #1e293b; -fx-background-radius: 4;");
+
+        VBox detailBox = new VBox(6, triageBar, timelineTable);
+        VBox.setVgrow(detailBox, Priority.SOMETIMES);
+
+        SplitPane incidentSplitPane = new SplitPane(incidentTable, detailBox);
+        incidentSplitPane.setOrientation(Orientation.VERTICAL);
+        incidentSplitPane.setDividerPositions(0.65);
+        VBox.setVgrow(incidentSplitPane, Priority.ALWAYS);
+
+        incidentTable.getSelectionModel().selectedItemProperty().addListener((obs, oldVal, newVal) -> {
+            if (newVal != null) {
+                incidentDetailLabel.setText(String.format("[%s] %s | Key: %s | Evidence: %s",
+                        newVal.getGroupId(), newVal.getTitle(), newVal.getGroupingKey(), newVal.getEvidenceSummaryText()));
+                timelineList.setAll(newVal.getTimeline());
+            } else {
+                incidentDetailLabel.setText("Select an incident to view investigation timeline and evidence summary.");
+                timelineList.clear();
+            }
+        });
+
+        incidentTable.setRowFactory(tv -> {
+            TableRow<AlertAggregator.IncidentGroup> row = new TableRow<>();
+            row.setOnMouseClicked(event -> {
+                if (event.getClickCount() == 2 && !row.isEmpty()) {
+                    List<Alert> memberAlerts = row.getItem().getAlerts();
+                    if (!memberAlerts.isEmpty()) {
+                        jumpToPacket(memberAlerts.get(0).getRelatedPacketId());
+                    }
+                }
+            });
+            return row;
+        });
+
+        ContextMenu incCtx = new ContextMenu();
+        MenuItem incAck = new MenuItem("Mark Incident as Acknowledged");
+        incAck.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) updateIncidentReview(sel, AlertReview.Status.ACKNOWLEDGED, sel.getAnalystNotes());
+        });
+        MenuItem incRev = new MenuItem("Mark Incident as Reviewed");
+        incRev.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) updateIncidentReview(sel, AlertReview.Status.REVIEWED, sel.getAnalystNotes());
+        });
+        MenuItem incFp = new MenuItem("Mark Incident as False Positive");
+        incFp.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) updateIncidentReview(sel, AlertReview.Status.FALSE_POSITIVE, sel.getAnalystNotes());
+        });
+        MenuItem incNotes = new MenuItem("Add / Edit Incident Notes...");
+        incNotes.setOnAction(e -> {
+            AlertAggregator.IncidentGroup sel = incidentTable.getSelectionModel().getSelectedItem();
+            if (sel != null) {
+                TextInputDialog dlg = new TextInputDialog(sel.getAnalystNotes());
+                dlg.setTitle("Incident Analyst Notes");
+                dlg.setHeaderText("Enter investigation notes for Incident: " + sel.getGroupId());
+                dlg.setContentText("Notes:");
+                dlg.showAndWait().ifPresent(notes -> updateIncidentReview(sel, sel.getReviewStatus(), notes));
+            }
+        });
+        incCtx.getItems().addAll(incAck, incRev, incFp, new SeparatorMenuItem(), incNotes);
+        incidentTable.setContextMenu(incCtx);
+
+        // View Mode Switcher
+        StackPane contentStack = new StackPane(incidentSplitPane, alertsTable);
+        VBox.setVgrow(contentStack, Priority.ALWAYS);
+        alertsTable.setVisible(false);
+        alertsTable.setManaged(false);
+
+        alertViewModeCombo.valueProperty().addListener((obs, oldVal, newVal) -> {
+            boolean showIncidents = "Incidents (Grouped)".equalsIgnoreCase(newVal);
+            incidentSplitPane.setVisible(showIncidents);
+            incidentSplitPane.setManaged(showIncidents);
+            alertsTable.setVisible(!showIncidents);
+            alertsTable.setManaged(!showIncidents);
+        });
+
+        alertSeverityCombo.valueProperty().addListener((obs, oldVal, newVal) -> {
+            if (newVal == null || "ALL Severities".equalsIgnoreCase(newVal)) {
+                filteredAlerts.setPredicate(a -> true);
+                filteredIncidents.setPredicate(g -> true);
+            } else {
+                filteredAlerts.setPredicate(a -> a.getSeverity().name().equalsIgnoreCase(newVal));
+                filteredIncidents.setPredicate(g -> g.getSeverity().name().equalsIgnoreCase(newVal));
+            }
+        });
+
+        box.getChildren().addAll(filterBar, contentStack);
         return box;
     }
 
@@ -1357,7 +1686,22 @@ public final class MainController {
         if (idx >= 0) {
             alertList.set(idx, updated);
         }
-        alertsTable.refresh();
+        if (alertsTable != null) alertsTable.refresh();
+        if (incidentTable != null) incidentTable.refresh();
+    }
+
+    private void updateIncidentReview(AlertAggregator.IncidentGroup incident, AlertReview.Status status, String notes) {
+        if (incident == null) return;
+        incident.updateReview(status, notes);
+        for (Alert a : incident.getAlerts()) {
+            sqliteRepository.saveAlertReview(new AlertReview(a.getId(), status, notes, Instant.now()));
+            int idx = alertList.indexOf(a);
+            if (idx >= 0) {
+                alertList.set(idx, a.withReview(status, notes));
+            }
+        }
+        if (incidentTable != null) incidentTable.refresh();
+        if (alertsTable != null) alertsTable.refresh();
     }
 
     private void updatePacketDetails(PacketRecord packet) {
@@ -1405,6 +1749,9 @@ public final class MainController {
             interfaceCombo.setDisable(isRunning);
             bpfField.setDisable(isRunning);
             stopBtn.setDisable(!isRunning);
+            if (isRunning) {
+                exportPcapBtn.setDisable(false);
+            }
         });
     }
 
@@ -1487,6 +1834,9 @@ public final class MainController {
 
             if (!alertsToAdd.isEmpty()) {
                 alertList.addAll(alertsToAdd);
+                if (captureService.getAlertAggregator() != null) {
+                    incidentList.setAll(captureService.getAlertAggregator().getIncidents());
+                }
             }
 
             if (captureService.getConversationTracker() != null) {
@@ -1614,6 +1964,7 @@ public final class MainController {
         }
 
         String bpf = bpfField.getText().trim();
+        captureService.getLocalAddressConfig().configureFromInterface(selected);
         new Thread(() -> {
             try {
                 captureService.startLiveCapture(selected.getName(), bpf, false);
@@ -1625,6 +1976,7 @@ public final class MainController {
     }
 
     public void startDemoCapture() {
+        captureService.getLocalAddressConfig().configureForDemo();
         new Thread(() -> {
             try {
                 captureService.startDemoCapture(null, 150); // 150ms readable delay between packets
@@ -1641,6 +1993,8 @@ public final class MainController {
     public void clearData() {
         retainedPackets.clear();
         alertList.clear();
+        incidentList.clear();
+        timelineList.clear();
         connectionList.clear();
         hostList.clear();
         dnsList.clear();
@@ -1661,6 +2015,7 @@ public final class MainController {
         alertCountLabel.setText("Alerts: 0");
         dropCountLabel.setText("Drops: 0 (Native: 0, App: 0)");
         ppsLabel.setText("Rate: 0.0 pkts/s");
+        exportPcapBtn.setDisable(false);
     }
 
     private void refreshInterfaces() {
@@ -1719,6 +2074,12 @@ public final class MainController {
             return;
         }
 
+        boolean hasRawBytes = retainedPackets.stream().anyMatch(p -> p.getRawBytes() != null && p.getRawBytes().length > 0);
+        if (!hasRawBytes) {
+            showAlert("Export PCAP", "Cannot export PCAP from historical session:\nOriginal packet payload was not retained.");
+            return;
+        }
+
         ChoiceDialog<String> profileChoice = new ChoiceDialog<>(
                 ExportSanitizer.ExportProfile.CREDENTIAL_SANITIZED.getLabel(),
                 ExportSanitizer.ExportProfile.CREDENTIAL_SANITIZED.getLabel(),
@@ -1747,36 +2108,26 @@ public final class MainController {
             final String sessId = (captureService.getCurrentSession() != null) ? captureService.getCurrentSession().getId() : UUID.randomUUID().toString();
             new Thread(() -> {
                 try {
-                    var sanitized = ExportSanitizer.sanitizePackets(snapshotList, selectedProfile);
+                    ExportSanitizer.SanitizationResult result = ExportSanitizer.sanitizePacketsDetailed(snapshotList, selectedProfile);
+                    List<RawPacket> sanitized = result.getPackets();
                     PcapFileService.writePcap(file, sanitized, PcapFileService.DLT_EN10MB);
 
                     String sha256 = ExportManifest.computeFileSha256(file);
                     long origBytes = snapshotList.stream().mapToLong(PacketRecord::getWireLength).sum();
                     long expBytes = sanitized.stream().mapToLong(p -> p.getData().length).sum();
 
-                    List<String> transforms = new ArrayList<>();
-                    transforms.add("Profile: " + selectedProfile.getLabel());
-                    if (selectedProfile == ExportSanitizer.ExportProfile.CREDENTIAL_SANITIZED) {
-                        transforms.add("Cleartext authentication credentials redacted with RFC-compliant checksum updates");
-                    } else if (selectedProfile == ExportSanitizer.ExportProfile.HEADERS_ONLY) {
-                        transforms.add("Application payloads truncated to 0 bytes; TCP/UDP checksums recalculated");
-                    } else if (selectedProfile == ExportSanitizer.ExportProfile.ANONYMIZED_HEADERS_ONLY) {
-                        transforms.add("Application payloads truncated to 0 bytes");
-                        transforms.add("IP addresses pseudonymized with consistent prefix-preserving mapping");
-                        transforms.add("MAC addresses pseudonymized");
-                        transforms.add("IPv4 and TCP/UDP checksums recalculated");
-                    }
-
                     ExportManifest manifest = new ExportManifest(
                             UUID.randomUUID().toString(), sessId, selectedProfile.getLabel(),
-                            Instant.now(), snapshotList.size(), sanitized.size(),
-                            origBytes, expBytes, sha256, transforms
+                            Instant.now(), result.getOriginalCount(), result.getExportedCount(),
+                            result.getSkippedCount(), origBytes, expBytes, sha256,
+                            result.getAppliedTransformations(), result.getSkipReasons()
                     );
                     File manifestFile = new File(file.getParentFile(), file.getName() + ".manifest.json");
                     manifest.writeToFile(manifestFile);
 
                     Platform.runLater(() -> showAlert("PCAP Exported", "Successfully exported " + sanitized.size() +
                             " sanitized packets to:\n" + file.getAbsolutePath() +
+                            (result.getSkippedCount() > 0 ? "\n\nSkipped: " + result.getSkippedCount() + " frames" : "") +
                             "\n\nManifest generated:\n" + manifestFile.getAbsolutePath() +
                             "\nSHA-256: " + sha256 +
                             "\n\nPrivacy Guarantee: " + selectedProfile.getLabel() + " applied."));
@@ -1852,21 +2203,48 @@ public final class MainController {
         new Thread(() -> {
             List<PacketRecord> metaPackets = sqliteRepository.getSessionPackets(selected.getId(), 5000);
             List<Alert> alerts = sqliteRepository.getSessionAlerts(selected.getId());
+            List<ConversationFlow> convs = sqliteRepository.getSessionConversations(selected.getId());
+            List<HostProfile> hosts = sqliteRepository.getSessionHostProfiles(selected.getId());
+
+            if (convs.isEmpty() && !metaPackets.isEmpty()) {
+                ConversationTracker histConv = new ConversationTracker();
+                for (PacketRecord pkt : metaPackets) histConv.processPacket(pkt);
+                convs = histConv.getConversations();
+            }
+            if (hosts.isEmpty() && !metaPackets.isEmpty()) {
+                HostProfileTracker histHost = new HostProfileTracker(captureService.getLocalAddressConfig());
+                for (PacketRecord pkt : metaPackets) histHost.processPacket(pkt);
+                hosts = histHost.getHostProfiles();
+            }
+
+            AlertAggregator histAlerts = new AlertAggregator();
+            for (Alert a : alerts) {
+                histAlerts.processAlert(a);
+            }
+
+            final List<ConversationFlow> finalConvs = convs;
+            final List<HostProfile> finalHosts = hosts;
 
             Platform.runLater(() -> {
                 retainedPackets.clear();
                 retainedPackets.addAll(metaPackets);
                 alertList.clear();
                 alertList.addAll(alerts);
+                connectionList.setAll(finalConvs);
+                hostList.setAll(finalHosts);
+                incidentList.setAll(histAlerts.getIncidents());
 
                 packetCountLabel.setText("Packets: " + selected.getPacketCount());
                 byteCountLabel.setText("Volume: " + formatBytes(selected.getByteCount()));
                 alertCountLabel.setText("Alerts: " + selected.getAlertCount());
 
+                exportPcapBtn.setDisable(true); // Disable payload-dependent PCAP export
+
                 showAlert("Historical Session Loaded", "Loaded session '" + selected.getName() + "'.\n" +
-                        "Packets: " + metaPackets.size() + " metadata records | Alerts: " + alerts.size() + "\n\n" +
-                        "Privacy Note: In accordance with NetGuard privacy policy, original packet payloads and Follow Stream " +
-                        "reconstruction are not persisted in SQLite and are unavailable for historical sessions.");
+                        "Packets: " + metaPackets.size() + " metadata records | Alerts: " + alerts.size() +
+                        " | Hosts: " + finalHosts.size() + " | Conversations: " + finalConvs.size() + "\n\n" +
+                        "Privacy Policy: In accordance with NetGuard defensive privacy architecture, original packet payloads and " +
+                        "TCP stream bytes were not retained in SQLite metadata storage.");
             });
         }).start();
     }

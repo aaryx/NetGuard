@@ -75,6 +75,24 @@ public final class HtmlReportExporter {
                 .append(snapshot.getNativeDrops() + snapshot.getAppDrops()).append("</div></div>\n");
         sb.append("</div>\n");
 
+        // Traffic Direction Breakdown
+        sb.append("<h2>Traffic Direction Summary</h2>\n<table>\n<tr><th>Direction</th><th>Bytes</th><th>Packets</th><th>Byte %</th></tr>\n");
+        long totalBytes = Math.max(1, snapshot.getTotalBytes());
+        long inBytes = snapshot.getIncomingBytes();
+        long outBytes = snapshot.getOutgoingBytes();
+        long localBytes = snapshot.getLocalToLocalBytes();
+        long transitBytes = snapshot.getTransitBytes();
+
+        sb.append(String.format("<tr><td><strong>Incoming</strong></td><td>%s</td><td>%d</td><td>%.1f%%</td></tr>\n",
+                formatBytes(inBytes), snapshot.getIncomingPackets(), (inBytes * 100.0) / totalBytes));
+        sb.append(String.format("<tr><td><strong>Outgoing</strong></td><td>%s</td><td>%d</td><td>%.1f%%</td></tr>\n",
+                formatBytes(outBytes), snapshot.getOutgoingPackets(), (outBytes * 100.0) / totalBytes));
+        sb.append(String.format("<tr><td><strong>Local-to-Local</strong></td><td>%s</td><td>%d</td><td>%.1f%%</td></tr>\n",
+                formatBytes(localBytes), snapshot.getLocalToLocalPackets(), (localBytes * 100.0) / totalBytes));
+        sb.append(String.format("<tr><td><strong>Transit / Other</strong></td><td>%s</td><td>%d</td><td>%.1f%%</td></tr>\n",
+                formatBytes(transitBytes), snapshot.getTransitPackets(), (transitBytes * 100.0) / totalBytes));
+        sb.append("</table>\n");
+
         // Protocol Distribution
         sb.append("<h2>Protocol Distribution</h2>\n<table>\n<tr><th>Protocol</th><th>Packet Count</th><th>Percentage</th></tr>\n");
         long totalPkt = Math.max(1, snapshot.getTotalPackets());

@@ -10,6 +10,7 @@ import javafx.scene.layout.*;
 import javafx.stage.Modality;
 import javafx.stage.Stage;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -74,15 +75,18 @@ public final class SettingsDialog {
         VBox detectTogglesBox = new VBox(10);
         detectTogglesBox.setPadding(new Insets(14));
 
-        Map<String, String> names = Map.of(
-                "DET-CLEARTEXT-CRED", "Cleartext Credential Exposure Detector",
-                "DET-INSECURE-PROTO", "Insecure Legacy Protocol Detector",
-                "DET-WEAK-TLS", "Weak TLS/SSL Version Detector",
-                "DET-PORT-SCAN", "Port Scan Reconnaissance Detector",
-                "DET-ARP-SPOOF", "ARP Cache Poisoning Detector",
-                "DET-SYN-FLOOD", "TCP SYN Flood DoS Detector",
-                "DET-DNS-ANOMALY", "DNS Tunneling & Anomaly Detector"
-        );
+        Map<String, String> names = new LinkedHashMap<>();
+        names.put("DET-CLEARTEXT-CRED", "Cleartext Credential Exposure Detector");
+        names.put("DET-INSECURE-PROTO", "Insecure Legacy Protocol Detector");
+        names.put("DET-WEAK-TLS", "Weak TLS/SSL Version Detector");
+        names.put("DET-PORT-SCAN", "Port Scan Reconnaissance Detector");
+        names.put("DET-ARP-SPOOF", "ARP Cache Poisoning Detector");
+        names.put("DET-SYN-FLOOD", "TCP SYN Flood DoS Detector");
+        names.put("DET-DNS-ANOMALY", "DNS Tunneling & Anomaly Detector");
+        names.put("dns-failure-burst", "DNS NXDOMAIN / Failure Burst Detector");
+        names.put("tcp-retransmission-spike", "TCP Retransmission Spike Detector");
+        names.put("excessive-fan-out", "Excessive Endpoint Fan-Out Detector");
+        names.put("traffic-volume-spike", "Traffic Volume Spike Detector");
 
         Map<String, CheckBox> toggleMap = new java.util.HashMap<>();
         for (var entry : names.entrySet()) {
@@ -107,17 +111,28 @@ public final class SettingsDialog {
         TextField dnsLabelField = new TextField(String.valueOf(settings.getDnsLabelLengthThreshold()));
         TextField dnsEntropyField = new TextField(String.valueOf(settings.getDnsEntropyThreshold()));
         TextField dnsTxtField = new TextField(String.valueOf(settings.getDnsTxtQueryThreshold()));
+        TextField dnsFailureBurstField = new TextField(String.valueOf(settings.getDnsFailureBurstThreshold()));
+        TextField tcpRetransField = new TextField(String.valueOf(settings.getTcpRetransmissionThreshold()));
+        TextField fanOutField = new TextField(String.valueOf(settings.getExcessiveFanOutThreshold()));
+        TextField volumeSpikeField = new TextField(String.valueOf(settings.getVolumeSpikeMultiplier()));
 
         int row = 0;
-        threshGrid.add(makeLabel("Port Scan Threshold (Ports):"), 0, row); threshGrid.add(portThreshField, 1, row++);
-        threshGrid.add(makeLabel("Port Scan Window (Seconds):"), 0, row); threshGrid.add(portWindowField, 1, row++);
-        threshGrid.add(makeLabel("SYN Flood Threshold (Attempts):"), 0, row); threshGrid.add(synThreshField, 1, row++);
-        threshGrid.add(makeLabel("SYN Flood Window (Seconds):"), 0, row); threshGrid.add(synWindowField, 1, row++);
-        threshGrid.add(makeLabel("DNS Max Label Length:"), 0, row); threshGrid.add(dnsLabelField, 1, row++);
-        threshGrid.add(makeLabel("DNS Shannon Entropy (bits/char):"), 0, row); threshGrid.add(dnsEntropyField, 1, row++);
-        threshGrid.add(makeLabel("DNS Max TXT Queries / 10s:"), 0, row); threshGrid.add(dnsTxtField, 1, row++);
+        threshGrid.add(makeLabel("Port Scan Threshold (3–1000):"), 0, row); threshGrid.add(portThreshField, 1, row++);
+        threshGrid.add(makeLabel("Port Scan Window (1–300s):"), 0, row); threshGrid.add(portWindowField, 1, row++);
+        threshGrid.add(makeLabel("SYN Flood Threshold (5–10,000):"), 0, row); threshGrid.add(synThreshField, 1, row++);
+        threshGrid.add(makeLabel("SYN Flood Window (1–120s):"), 0, row); threshGrid.add(synWindowField, 1, row++);
+        threshGrid.add(makeLabel("DNS Max Label Length (10–63):"), 0, row); threshGrid.add(dnsLabelField, 1, row++);
+        threshGrid.add(makeLabel("DNS Shannon Entropy (1.0–8.0):"), 0, row); threshGrid.add(dnsEntropyField, 1, row++);
+        threshGrid.add(makeLabel("DNS Max TXT Queries (3–500):"), 0, row); threshGrid.add(dnsTxtField, 1, row++);
+        threshGrid.add(makeLabel("DNS Failure Burst Count (2–100):"), 0, row); threshGrid.add(dnsFailureBurstField, 1, row++);
+        threshGrid.add(makeLabel("TCP Retransmissions (3–500):"), 0, row); threshGrid.add(tcpRetransField, 1, row++);
+        threshGrid.add(makeLabel("Excessive Fan-Out Peers (5–1000):"), 0, row); threshGrid.add(fanOutField, 1, row++);
+        threshGrid.add(makeLabel("Traffic Spike Multiplier (1.5–50x):"), 0, row); threshGrid.add(volumeSpikeField, 1, row++);
 
-        Tab tabThresh = new Tab("Detection Thresholds", threshGrid);
+        ScrollPane threshScroll = new ScrollPane(threshGrid);
+        threshScroll.setFitToWidth(true);
+        threshScroll.setStyle("-fx-background: transparent; -fx-background-color: transparent;");
+        Tab tabThresh = new Tab("Detection Thresholds", threshScroll);
 
         tabPane.getTabs().addAll(tabGeneral, tabToggles, tabThresh);
 
@@ -129,17 +144,59 @@ public final class SettingsDialog {
         saveBtn.getStyleClass().add("button-primary");
         saveBtn.setOnAction(e -> {
             try {
-                settings.setMaskCredentials(maskCredsCheck.isSelected());
-                settings.setMaxPacketTableRows(Integer.parseInt(maxRowsField.getText().trim()));
-                settings.setMaxStreamRetentionBytes(Integer.parseInt(maxStreamField.getText().trim()));
+                int maxRows = Integer.parseInt(maxRowsField.getText().trim());
+                if (maxRows < 500 || maxRows > 100_000) throw new IllegalArgumentException("Max rows must be between 500 and 100,000");
 
-                settings.setPortScanThreshold(Integer.parseInt(portThreshField.getText().trim()));
-                settings.setPortScanWindowSeconds(Integer.parseInt(portWindowField.getText().trim()));
-                settings.setSynFloodThreshold(Integer.parseInt(synThreshField.getText().trim()));
-                settings.setSynFloodWindowSeconds(Integer.parseInt(synWindowField.getText().trim()));
-                settings.setDnsLabelLengthThreshold(Integer.parseInt(dnsLabelField.getText().trim()));
-                settings.setDnsEntropyThreshold(Double.parseDouble(dnsEntropyField.getText().trim()));
-                settings.setDnsTxtQueryThreshold(Integer.parseInt(dnsTxtField.getText().trim()));
+                int maxStream = Integer.parseInt(maxStreamField.getText().trim());
+                if (maxStream < 16384 || maxStream > 5_242_880) throw new IllegalArgumentException("Stream retention must be between 16 KB and 5 MB");
+
+                int portThresh = Integer.parseInt(portThreshField.getText().trim());
+                if (portThresh < 3 || portThresh > 1000) throw new IllegalArgumentException("Port scan threshold must be between 3 and 1000");
+
+                int portWin = Integer.parseInt(portWindowField.getText().trim());
+                if (portWin < 1 || portWin > 300) throw new IllegalArgumentException("Port scan window must be between 1 and 300s");
+
+                int synThresh = Integer.parseInt(synThreshField.getText().trim());
+                if (synThresh < 5 || synThresh > 10_000) throw new IllegalArgumentException("SYN flood threshold must be between 5 and 10,000");
+
+                int synWin = Integer.parseInt(synWindowField.getText().trim());
+                if (synWin < 1 || synWin > 120) throw new IllegalArgumentException("SYN flood window must be between 1 and 120s");
+
+                int dnsLabel = Integer.parseInt(dnsLabelField.getText().trim());
+                if (dnsLabel < 10 || dnsLabel > 63) throw new IllegalArgumentException("DNS label length must be between 10 and 63");
+
+                double dnsEntropy = Double.parseDouble(dnsEntropyField.getText().trim());
+                if (dnsEntropy < 1.0 || dnsEntropy > 8.0) throw new IllegalArgumentException("DNS entropy must be between 1.0 and 8.0");
+
+                int dnsTxt = Integer.parseInt(dnsTxtField.getText().trim());
+                if (dnsTxt < 3 || dnsTxt > 500) throw new IllegalArgumentException("DNS TXT query count must be between 3 and 500");
+
+                int dnsFail = Integer.parseInt(dnsFailureBurstField.getText().trim());
+                if (dnsFail < 2 || dnsFail > 100) throw new IllegalArgumentException("DNS failure burst threshold must be between 2 and 100");
+
+                int tcpRetrans = Integer.parseInt(tcpRetransField.getText().trim());
+                if (tcpRetrans < 3 || tcpRetrans > 500) throw new IllegalArgumentException("TCP retransmission threshold must be between 3 and 500");
+
+                int fanOut = Integer.parseInt(fanOutField.getText().trim());
+                if (fanOut < 5 || fanOut > 1000) throw new IllegalArgumentException("Fan-out threshold must be between 5 and 1000");
+
+                double volSpike = Double.parseDouble(volumeSpikeField.getText().trim());
+                if (volSpike < 1.5 || volSpike > 50.0) throw new IllegalArgumentException("Volume spike multiplier must be between 1.5 and 50.0");
+
+                settings.setMaskCredentials(maskCredsCheck.isSelected());
+                settings.setMaxPacketTableRows(maxRows);
+                settings.setMaxStreamRetentionBytes(maxStream);
+                settings.setPortScanThreshold(portThresh);
+                settings.setPortScanWindowSeconds(portWin);
+                settings.setSynFloodThreshold(synThresh);
+                settings.setSynFloodWindowSeconds(synWin);
+                settings.setDnsLabelLengthThreshold(dnsLabel);
+                settings.setDnsEntropyThreshold(dnsEntropy);
+                settings.setDnsTxtQueryThreshold(dnsTxt);
+                settings.setDnsFailureBurstThreshold(dnsFail);
+                settings.setTcpRetransmissionThreshold(tcpRetrans);
+                settings.setExcessiveFanOutThreshold(fanOut);
+                settings.setVolumeSpikeMultiplier(volSpike);
 
                 for (var entry : toggleMap.entrySet()) {
                     settings.setDetectorEnabled(entry.getKey(), entry.getValue().isSelected());
