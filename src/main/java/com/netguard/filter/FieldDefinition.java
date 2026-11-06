@@ -109,6 +109,11 @@ public final class FieldDefinition {
         register(new FieldDefinition("dns.rcode", FieldType.STRING, "DNS response code (NOERROR, NXDOMAIN, etc.)",
                 TokenType.CONTAINS, TokenType.EQ, TokenType.NE));
 
+        register(new FieldDefinition("direction", FieldType.STRING, "Traffic direction (INCOMING, OUTGOING, LOCAL_TO_LOCAL, TRANSIT_OR_UNKNOWN)",
+                TokenType.CONTAINS, TokenType.EQ, TokenType.NE));
+        register(new FieldDefinition("traffic.direction", FieldType.STRING, "Alias for direction",
+                TokenType.CONTAINS, TokenType.EQ, TokenType.NE));
+
         register(new FieldDefinition("text", FieldType.STRING, "Free text matching summary or addresses",
                 TokenType.CONTAINS, TokenType.EQ, TokenType.NE));
     }

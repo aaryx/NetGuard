@@ -38,7 +38,16 @@ public final class WeakTlsDetector implements Detector {
 
     @Override
     public List<Alert> analyze(PacketRecord packet) {
-        if (packet == null || packet.getProtocol() != Protocol.TLS || packet.getPayloadLength() <= 0) {
+        if (packet == null || packet.getPayloadLength() <= 0) {
+            return Collections.emptyList();
+        }
+        boolean isTlsCandidate = (packet.getProtocol() == Protocol.TLS) ||
+                (packet.getProtocol() == Protocol.TCP && (
+                        (packet.getSourcePort() != null && (packet.getSourcePort() == 443 || packet.getSourcePort() == 8443)) ||
+                        (packet.getDestPort() != null && (packet.getDestPort() == 443 || packet.getDestPort() == 8443)) ||
+                        reassembler.getPendingFlowCount() > 0
+                ));
+        if (!isTlsCandidate) {
             return Collections.emptyList();
         }
 

@@ -1,147 +1,327 @@
 package com.netguard.parser;
 
+import com.netguard.analysis.StreamReassembler;
 import com.netguard.model.PacketRecord;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.Map;
+import java.util.*;
 
 /**
- * Stateful bounded reassembler for TLS Handshake records split across TCP segments.
+ * Stateful, sequence-based bounded reassembler for TLS Handshake messages across TCP streams.
  *
- * Capabilities and Bounded Guarantees:
- * 1. Buffers initial split TLS Handshake records (record type 0x16) and subsequent in-order TCP segments.
- * 2. Enforces RFC 8446 maximum TLS record length (16,384 bytes + 5-byte header).
- * 3. Enforces an LRU bounded flow cache (max 200 concurrent flows) with 10-second idle expiration.
- * 4. Yields a fully parsed TlsHelloInfo once the complete handshake record is assembled.
+ * Unified Capabilities and Defensive Bounds:
+ * 1. Stateful TCP sequence reassembly:
+ *    - Handles out-of-order delivery, retransmissions, partial overlaps, and 32-bit sequence wraparound.
+ * 2. Multi-segment & Multi-record TLS Handshake assembly:
+ *    - Handshake messages split across multiple TCP segments.
+ *    - Handshake messages split across multiple TLS records (RFC 5246 Section 6.2.1).
+ *    - Multiple Handshake messages combined inside a single TLS record.
+ * 3. Strict RFC & DoS bounds:
+ *    - TLS record length bounded to RFC 8446 max (16,384 bytes).
+ *    - Handshake message length bounded to 65,536 bytes (64 KB).
+ *    - Malformed or oversized handshake lengths safely discard corrupted state without memory exhaustion.
+ *    - Bounded LRU flow cache (max 300 flows) with 10-second idle expiration.
  */
 public final class TlsHandshakeReassembler {
     private static final Logger log = LoggerFactory.getLogger(TlsHandshakeReassembler.class);
 
-    public static final int MAX_PENDING_FLOWS = 200;
+    public static final int MAX_PENDING_FLOWS = 300;
     public static final int MAX_TLS_RECORD_LENGTH = 16384;
-    public static final long IDLE_EXPIRATION_MS = 10000;
+    public static final int MAX_HANDSHAKE_MESSAGE_LENGTH = 65536; // 64 KB cap
+    public static final long IDLE_EXPIRATION_MS = 10_000;
 
-    private static final class PendingAssembly {
-        final int expectedTotalLength;
-        Long nextExpectedSeq;
-        final long createdTime;
-        final ByteArrayOutputStream buffer;
+    private static final class FlowTlsState {
+        final String flowId;
+        Long nextExpectedSeq = null;
+        final TreeMap<Long, byte[]> outOfOrderSegments = new TreeMap<>(StreamReassembler::compareSeq);
+        final ByteArrayOutputStream rawStreamBuffer = new ByteArrayOutputStream();
+        final ByteArrayOutputStream handshakeBuffer = new ByteArrayOutputStream();
+        int activeRecordVersion = 0x0303; // Default TLS 1.2
+        long lastSeenTime;
+        TlsHelloParser.TlsHelloInfo lastParsedHello = null;
 
-        PendingAssembly(int expectedTotalLength, Long nextExpectedSeq, long createdTime) {
-            this.expectedTotalLength = expectedTotalLength;
-            this.nextExpectedSeq = nextExpectedSeq;
-            this.createdTime = createdTime;
-            this.buffer = new ByteArrayOutputStream(expectedTotalLength);
+        FlowTlsState(String flowId, long now) {
+            this.flowId = flowId;
+            this.lastSeenTime = now;
         }
     }
 
-    private final Map<String, PendingAssembly> pendingFlows = Collections.synchronizedMap(
-            new LinkedHashMap<>(16, 0.75f, true) {
+    private final Map<String, FlowTlsState> flows = Collections.synchronizedMap(
+            new LinkedHashMap<>(32, 0.75f, true) {
                 @Override
-                protected boolean removeEldestEntry(Map.Entry<String, PendingAssembly> eldest) {
+                protected boolean removeEldestEntry(Map.Entry<String, FlowTlsState> eldest) {
                     return size() > MAX_PENDING_FLOWS;
                 }
             }
     );
 
     /**
-     * Processes a network packet, reassembling TLS handshake segments if split across packets.
-     * Returns a TlsHelloInfo if a complete record is present or newly assembled, or partial/null otherwise.
+     * Ingests a captured network packet into the TLS reassembler.
      */
     public TlsHelloParser.TlsHelloInfo processPacket(PacketRecord packet) {
         if (packet == null || packet.getPayloadLength() <= 0) {
             return null;
         }
 
-        String flowId = (packet.getSourceIp() != null ? packet.getSourceIp() : "") + ":" +
-                (packet.getSourcePort() != null ? packet.getSourcePort() : 0) + "->" +
-                (packet.getDestIp() != null ? packet.getDestIp() : "") + ":" +
-                (packet.getDestPort() != null ? packet.getDestPort() : 0);
+        String srcIp = packet.getSourceIp() != null ? packet.getSourceIp() : "";
+        int srcPort = packet.getSourcePort() != null ? packet.getSourcePort() : 0;
+        String dstIp = packet.getDestIp() != null ? packet.getDestIp() : "";
+        int dstPort = packet.getDestPort() != null ? packet.getDestPort() : 0;
 
+        String flowId = srcIp + ":" + srcPort + "->" + dstIp + ":" + dstPort;
         return processSegment(flowId, packet.getTcpSequenceNumber(), packet.getPayloadBytes());
     }
 
     /**
-     * Processes a TCP segment belonging to a directional flow.
+     * Processes a TCP segment with sequence number for a directional flow.
      */
     public synchronized TlsHelloParser.TlsHelloInfo processSegment(String flowId, Long seqNum, byte[] payload) {
-        if (payload == null || payload.length == 0) {
+        if (payload == null || payload.length == 0 || flowId == null) {
             return null;
         }
 
         long now = System.currentTimeMillis();
-        PendingAssembly pending = pendingFlows.get(flowId);
+        FlowTlsState flow = flows.get(flowId);
 
-        // Check expiration on existing pending assembly
-        if (pending != null && (now - pending.createdTime > IDLE_EXPIRATION_MS)) {
-            pendingFlows.remove(flowId);
-            pending = null;
+        // Expire stale flows
+        if (flow != null && (now - flow.lastSeenTime > IDLE_EXPIRATION_MS)) {
+            flows.remove(flowId);
+            flow = null;
         }
 
-        if (pending == null) {
-            // New record inspection
-            if (payload.length < 5 || (payload[0] & 0xFF) != 0x16) {
-                return null; // Not a TLS Handshake record start
-            }
+        if (flow == null) {
+            // First time seeing this directional flow
+            flow = new FlowTlsState(flowId, now);
+            flows.put(flowId, flow);
+        }
 
-            int recordLength = ((payload[3] & 0xFF) << 8) | (payload[4] & 0xFF);
-            if (recordLength <= 0 || recordLength > MAX_TLS_RECORD_LENGTH) {
-                return TlsHelloParser.parse(payload);
-            }
+        flow.lastSeenTime = now;
 
-            int expectedTotal = 5 + recordLength;
-            if (payload.length >= expectedTotal) {
-                // Complete record in a single segment
-                return TlsHelloParser.parse(payload);
-            }
+        // Feed segment into TCP sequence reassembler for this flow
+        reassembleTcpSegment(flow, seqNum, payload);
 
-            // Split TLS record: buffer first segment and track next expected sequence
-            Long nextSeq = (seqNum != null) ? seqNum + payload.length : null;
-            pending = new PendingAssembly(expectedTotal, nextSeq, now);
+        // Process assembled continuous byte stream for TLS records and handshake messages
+        return parseTlsFromStream(flow);
+    }
+
+    private void reassembleTcpSegment(FlowTlsState flow, Long seq, byte[] payload) {
+        if (seq == null) {
+            // No TCP sequence available, append directly as fallback
             try {
-                pending.buffer.write(payload);
-            } catch (IOException ignored) {}
+                flow.rawStreamBuffer.write(payload);
+            } catch (Exception ignored) {}
+            return;
+        }
 
-            pendingFlows.put(flowId, pending);
-            // Return initial partial parse (marked splitOrTruncated = true)
-            return TlsHelloParser.parse(payload);
-        } else {
-            // Continuation segment for this flow
-            if (pending.nextExpectedSeq != null && seqNum != null) {
-                if (!seqNum.equals(pending.nextExpectedSeq)) {
-                    log.debug("Out of sequence TLS segment for flow {}: expected {}, got {}",
-                            flowId, pending.nextExpectedSeq, seqNum);
-                    return null;
+        if (flow.nextExpectedSeq == null) {
+            // Check if this segment starts with TLS Handshake record header (0x16)
+            boolean startsWithTls = (payload.length >= 5 && (payload[0] & 0xFF) == 0x16);
+            if (startsWithTls) {
+                flow.nextExpectedSeq = seq & 0xFFFFFFFFL;
+            } else {
+                // Out-of-order continuation segment arriving before the initial record header
+                if (flow.outOfOrderSegments.size() < 64) {
+                    flow.outOfOrderSegments.put(seq & 0xFFFFFFFFL, payload);
                 }
-                pending.nextExpectedSeq = seqNum + payload.length;
+                return;
             }
-
-            try {
-                pending.buffer.write(payload);
-            } catch (IOException ignored) {}
-
-            if (pending.buffer.size() >= pending.expectedTotalLength) {
-                // Fully reassembled record
-                pendingFlows.remove(flowId);
-                byte[] fullRecord = pending.buffer.toByteArray();
-                return TlsHelloParser.parse(fullRecord);
-            }
-
-            // Still awaiting more segments
-            return null;
         }
+
+        long expected = flow.nextExpectedSeq;
+        int diff = StreamReassembler.compareSeq(seq, expected);
+
+        if (diff < 0) {
+            // Check if this lower sequence segment starts with TLS Handshake header (true start of stream)
+            boolean isTrueTlsStart = (payload.length >= 5 && (payload[0] & 0xFF) == 0x16);
+            if (isTrueTlsStart) {
+                byte[] buffered = flow.rawStreamBuffer.toByteArray();
+                if (buffered.length > 0) {
+                    flow.outOfOrderSegments.put(expected, buffered);
+                    flow.rawStreamBuffer.reset();
+                }
+                flow.nextExpectedSeq = seq & 0xFFFFFFFFL;
+                expected = flow.nextExpectedSeq;
+                diff = 0;
+            } else {
+                long overlap = -diff;
+                if (overlap >= payload.length) {
+                    return; // Entirely duplicate; drop
+                }
+                // Trim duplicate prefix
+                int newLen = (int) (payload.length - overlap);
+                byte[] trimmed = new byte[newLen];
+                System.arraycopy(payload, (int) overlap, trimmed, 0, newLen);
+                payload = trimmed;
+                seq = expected;
+                diff = 0;
+            }
+        }
+
+        if (diff == 0) {
+            // Sequential in-order segment
+            flow.rawStreamBuffer.write(payload, 0, payload.length);
+            flow.nextExpectedSeq = (expected + payload.length) & 0xFFFFFFFFL;
+
+            // Drain any buffered out-of-order segments that can now be delivered sequentially
+            while (!flow.outOfOrderSegments.isEmpty()) {
+                Long nextKey = flow.outOfOrderSegments.firstKey();
+                int kDiff = StreamReassembler.compareSeq(nextKey, flow.nextExpectedSeq);
+                if (kDiff <= 0) {
+                    byte[] oooData = flow.outOfOrderSegments.remove(nextKey);
+                    if (kDiff < 0) {
+                        long ov = -kDiff;
+                        if (ov < oooData.length) {
+                            int rem = (int) (oooData.length - ov);
+                            flow.rawStreamBuffer.write(oooData, (int) ov, rem);
+                            flow.nextExpectedSeq = (flow.nextExpectedSeq + rem) & 0xFFFFFFFFL;
+                        }
+                    } else {
+                        flow.rawStreamBuffer.write(oooData, 0, oooData.length);
+                        flow.nextExpectedSeq = (flow.nextExpectedSeq + oooData.length) & 0xFFFFFFFFL;
+                    }
+                } else {
+                    break;
+                }
+            }
+        } else {
+            // Out-of-order segment (future sequence number)
+            if (flow.outOfOrderSegments.size() < 64) {
+                flow.outOfOrderSegments.put(seq & 0xFFFFFFFFL, payload);
+            }
+            // If out-of-order queue gets too large, bridge the gap to prevent stalling
+            if (flow.outOfOrderSegments.size() > 8) {
+                Long earliestNext = flow.outOfOrderSegments.firstKey();
+                flow.nextExpectedSeq = earliestNext;
+            }
+        }
+    }
+
+    private TlsHelloParser.TlsHelloInfo parseTlsFromStream(FlowTlsState flow) {
+        byte[] raw = flow.rawStreamBuffer.toByteArray();
+        int offset = 0;
+
+        // 1. Process TLS records from the continuous stream
+        while (offset + 5 <= raw.length) {
+            int contentType = raw[offset] & 0xFF;
+
+            // If not a TLS record type (20=ChangeCipherSpec, 21=Alert, 22=Handshake, 23=AppData),
+            // skip byte to find framing synchronization
+            if (contentType < 20 || contentType > 23) {
+                offset++;
+                continue;
+            }
+
+            int recordVer = ((raw[offset + 1] & 0xFF) << 8) | (raw[offset + 2] & 0xFF);
+            int recordLen = ((raw[offset + 3] & 0xFF) << 8) | (raw[offset + 4] & 0xFF);
+
+            if (recordLen <= 0 || recordLen > MAX_TLS_RECORD_LENGTH) {
+                // Malformed record length, discard byte and re-sync
+                offset++;
+                continue;
+            }
+
+            int totalRecordSize = 5 + recordLen;
+            if (offset + totalRecordSize > raw.length) {
+                // Incomplete record; wait for more TCP segments
+                break;
+            }
+
+            // Record is complete! If ContentType == 0x16 (Handshake), append fragment to handshakeBuffer
+            if (contentType == 0x16) {
+                flow.activeRecordVersion = recordVer;
+                flow.handshakeBuffer.write(raw, offset + 5, recordLen);
+            }
+
+            offset += totalRecordSize;
+        }
+
+        // Retain unconsumed stream bytes
+        if (offset > 0) {
+            byte[] remaining = new byte[raw.length - offset];
+            System.arraycopy(raw, offset, remaining, 0, remaining.length);
+            flow.rawStreamBuffer.reset();
+            flow.rawStreamBuffer.write(remaining, 0, remaining.length);
+        }
+
+        // 2. Process Handshake messages from handshakeBuffer (supports splitting across TLS records & multiple per record)
+        byte[] hsData = flow.handshakeBuffer.toByteArray();
+        int hsOffset = 0;
+        TlsHelloParser.TlsHelloInfo resultHello = null;
+
+        while (hsOffset + 4 <= hsData.length) {
+            int hsType = hsData[hsOffset] & 0xFF;
+            int hsLen = ((hsData[hsOffset + 1] & 0xFF) << 16) |
+                    ((hsData[hsOffset + 2] & 0xFF) << 8) |
+                    (hsData[hsOffset + 3] & 0xFF);
+
+            // Defensive bounds on handshake length
+            if (hsLen <= 0 || hsLen > MAX_HANDSHAKE_MESSAGE_LENGTH) {
+                // Malformed / oversized handshake message; reset to prevent DoS
+                log.debug("Oversized or invalid TLS handshake length: {} bytes. Resetting flow buffer.", hsLen);
+                flow.handshakeBuffer.reset();
+                return null;
+            }
+
+            int totalHsSize = 4 + hsLen;
+            if (hsOffset + totalHsSize > hsData.length) {
+                // Handshake message is split across records; wait for next TLS record
+                break;
+            }
+
+            // We have a complete Handshake message!
+            // Synthesize a complete TLS record containing this handshake message for TlsHelloParser
+            byte[] syntheticRecord = new byte[5 + totalHsSize];
+            syntheticRecord[0] = 0x16;
+            syntheticRecord[1] = (byte) ((flow.activeRecordVersion >> 8) & 0xFF);
+            syntheticRecord[2] = (byte) (flow.activeRecordVersion & 0xFF);
+            syntheticRecord[3] = (byte) ((totalHsSize >> 8) & 0xFF);
+            syntheticRecord[4] = (byte) (totalHsSize & 0xFF);
+            System.arraycopy(hsData, hsOffset, syntheticRecord, 5, totalHsSize);
+
+            TlsHelloParser.TlsHelloInfo parsed = TlsHelloParser.parse(syntheticRecord);
+            if (parsed != null && (parsed.isClientHello() || parsed.isServerHello())) {
+                resultHello = parsed;
+                flow.lastParsedHello = parsed;
+            }
+
+            hsOffset += totalHsSize;
+        }
+
+        // Retain unconsumed handshake fragment bytes
+        if (hsOffset > 0) {
+            byte[] remainingHs = new byte[hsData.length - hsOffset];
+            System.arraycopy(hsData, hsOffset, remainingHs, 0, remainingHs.length);
+            flow.handshakeBuffer.reset();
+            flow.handshakeBuffer.write(remainingHs, 0, remainingHs.length);
+        }
+
+        if (resultHello != null) {
+            if (!resultHello.isSplitOrTruncated()) {
+                flows.remove(flow.flowId);
+            }
+            return resultHello;
+        }
+
+        // If no full hello was assembled in this batch, check if initial partial parse is available
+        if (flow.lastParsedHello != null) {
+            return flow.lastParsedHello;
+        }
+
+        // Initial partial fallback if at least record header was seen
+        if (raw.length >= 9 && (raw[0] & 0xFF) == 0x16) {
+            return TlsHelloParser.parse(raw);
+        }
+
+        return null;
     }
 
     public synchronized void clear() {
-        pendingFlows.clear();
+        flows.clear();
     }
 
     public synchronized int getPendingFlowCount() {
-        return pendingFlows.size();
+        return flows.size();
     }
 }

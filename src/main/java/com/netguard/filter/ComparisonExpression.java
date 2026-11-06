@@ -219,6 +219,15 @@ public final class ComparisonExpression implements FilterExpression {
 
     private boolean evaluateString(PacketRecord packet) {
         String target = String.valueOf(literal).toLowerCase(Locale.ROOT);
+        String fieldName = field.getName();
+
+        if (fieldName.equals("direction") || fieldName.equals("traffic.direction")) {
+            String dir = packet.getTrafficDirection() != null ? packet.getTrafficDirection().name() : "";
+            String disp = packet.getTrafficDirection() != null ? packet.getTrafficDirection().getDisplay() : "";
+            boolean matches = dir.equalsIgnoreCase(target) || disp.equalsIgnoreCase(target) || dir.toLowerCase(Locale.ROOT).contains(target);
+            return operator == TokenType.NE ? !matches : matches;
+        }
+
         String summary = packet.getSummary().toLowerCase(Locale.ROOT);
         String srcIp = packet.getSourceIp() != null ? packet.getSourceIp().toLowerCase(Locale.ROOT) : "";
         String dstIp = packet.getDestIp() != null ? packet.getDestIp().toLowerCase(Locale.ROOT) : "";

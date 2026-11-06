@@ -208,9 +208,34 @@ public final class DnsMessageParser {
                     int b3 = Byte.toUnsignedInt(buf.get());
                     int b4 = Byte.toUnsignedInt(buf.get());
                     answers.add(b1 + "." + b2 + "." + b3 + "." + b4);
+                } else if (aType == 28 && rdLen == 16) { // AAAA record (IPv6)
+                    byte[] ipv6Bytes = new byte[16];
+                    buf.get(ipv6Bytes);
+                    try {
+                        answers.add(java.net.InetAddress.getByAddress(ipv6Bytes).getHostAddress());
+                    } catch (Exception e) {
+                        answers.add("IPv6:" + rdLen + "B");
+                    }
                 } else if (aType == 5) { // CNAME
                     String cname = readDomainName(payload, offset, length, buf, new ArrayList<>());
                     if (cname != null) answers.add(cname);
+                } else if (aType == 16) { // TXT record (RFC 1035 Section 3.3.14)
+                    int bytesRead = 0;
+                    StringBuilder txtContent = new StringBuilder();
+                    while (bytesRead < rdLen && buf.hasRemaining()) {
+                        int strLen = Byte.toUnsignedInt(buf.get());
+                        bytesRead++;
+                        if (strLen > buf.remaining() || bytesRead + strLen > rdLen) {
+                            buf.position(buf.position() + (rdLen - bytesRead));
+                            break;
+                        }
+                        byte[] strBytes = new byte[strLen];
+                        buf.get(strBytes);
+                        bytesRead += strLen;
+                        if (txtContent.length() > 0) txtContent.append(" ");
+                        txtContent.append(new String(strBytes, StandardCharsets.UTF_8));
+                    }
+                    answers.add("\"" + txtContent.toString() + "\"");
                 } else {
                     buf.position(buf.position() + rdLen);
                 }
