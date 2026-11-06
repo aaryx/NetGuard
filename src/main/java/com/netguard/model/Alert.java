@@ -18,10 +18,19 @@ public final class Alert {
     private final String remediation;
     private final long relatedPacketId;
     private final Instant timestamp;
+    private final AlertReview.Status reviewStatus;
+    private final String analystNotes;
 
     public Alert(String id, String sessionId, Severity severity, String detectorId,
                  String title, String safeDescription, String explanation,
                  String remediation, long relatedPacketId, Instant timestamp) {
+        this(id, sessionId, severity, detectorId, title, safeDescription, explanation, remediation, relatedPacketId, timestamp, AlertReview.Status.NEW, "");
+    }
+
+    public Alert(String id, String sessionId, Severity severity, String detectorId,
+                 String title, String safeDescription, String explanation,
+                 String remediation, long relatedPacketId, Instant timestamp,
+                 AlertReview.Status reviewStatus, String analystNotes) {
         this.id = Objects.requireNonNull(id, "id cannot be null");
         this.sessionId = Objects.requireNonNull(sessionId, "sessionId cannot be null");
         this.severity = Objects.requireNonNull(severity, "severity cannot be null");
@@ -32,6 +41,20 @@ public final class Alert {
         this.remediation = Objects.requireNonNull(remediation, "remediation cannot be null");
         this.relatedPacketId = relatedPacketId;
         this.timestamp = Objects.requireNonNull(timestamp, "timestamp cannot be null");
+        this.reviewStatus = reviewStatus != null ? reviewStatus : AlertReview.Status.NEW;
+        this.analystNotes = analystNotes != null ? analystNotes : "";
+    }
+
+    public Alert withReview(AlertReview.Status newStatus, String newNotes) {
+        return new Alert(id, sessionId, severity, detectorId, title, safeDescription, explanation, remediation, relatedPacketId, timestamp, newStatus, newNotes);
+    }
+
+    public AlertReview.Status getReviewStatus() {
+        return reviewStatus;
+    }
+
+    public String getAnalystNotes() {
+        return analystNotes;
     }
 
     public String getId() {

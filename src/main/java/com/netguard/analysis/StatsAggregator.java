@@ -24,6 +24,9 @@ public final class StatsAggregator {
     private final String sessionId;
     private final AtomicLong totalPackets = new AtomicLong(0);
     private final AtomicLong totalBytes = new AtomicLong(0);
+    private final AtomicLong localBytes = new AtomicLong(0);
+    private final AtomicLong remoteBytes = new AtomicLong(0);
+    private final AtomicLong dnsFailures = new AtomicLong(0);
     private final AtomicLong nativeDrops = new AtomicLong(0);
     private final AtomicLong appDrops = new AtomicLong(0);
 
@@ -53,6 +56,15 @@ public final class StatsAggregator {
         // Update protocol count
         protocolCounts.computeIfAbsent(packet.getProtocol(), k -> new AtomicLong(0)).incrementAndGet();
 
+        // Track local vs remote bytes
+        if (packet.getSourceIp() != null) {
+            if (com.netguard.model.HostProfile.determineIfLocal(packet.getSourceIp())) {
+                localBytes.addAndGet(packet.getWireLength());
+            } else {
+                remoteBytes.addAndGet(packet.getWireLength());
+            }
+        }
+
         // Update host talker bytes
         String src = packet.getSourceIp() != null ? packet.getSourceIp() : packet.getSourceMac();
         if (src != null && !src.isBlank()) {
@@ -78,6 +90,9 @@ public final class StatsAggregator {
     public void recordAlert(Alert alert) {
         if (alert == null) return;
         alertSeverityCounts.computeIfAbsent(alert.getSeverity(), k -> new AtomicLong(0)).incrementAndGet();
+        if (alert.getDetectorId() != null && alert.getDetectorId().toLowerCase().contains("dns")) {
+            dnsFailures.incrementAndGet();
+        }
     }
 
     public void setDrops(long nativeDropCount, long appDropCount) {
@@ -151,13 +166,19 @@ public final class StatsAggregator {
                 protos,
                 topTalkers,
                 pps,
-                series
+                series,
+                localBytes.get(),
+                remoteBytes.get(),
+                dnsFailures.get()
         );
     }
 
     public void reset() {
         totalPackets.set(0);
         totalBytes.set(0);
+        localBytes.set(0);
+        remoteBytes.set(0);
+        dnsFailures.set(0);
         nativeDrops.set(0);
         appDrops.set(0);
         hostBytes.clear();

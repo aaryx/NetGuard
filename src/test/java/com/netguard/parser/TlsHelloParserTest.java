@@ -198,4 +198,64 @@ class TlsHelloParserTest {
         TlsHelloParser.TlsHelloInfo info = TlsHelloParser.parse(truncated);
         assertThat(info).isNull();
     }
+
+    @Test
+    void testClientHelloWithAlpnAndCipherSuites() throws IOException {
+        ByteArrayOutputStream extStream = new ByteArrayOutputStream();
+        DataOutputStream extDos = new DataOutputStream(extStream);
+
+        // ALPN extension (0x0010): "h2" (2 bytes), "http/1.1" (8 bytes)
+        extDos.writeShort(0x0010);
+        byte[] h2 = "h2".getBytes(StandardCharsets.US_ASCII);
+        byte[] http11 = "http/1.1".getBytes(StandardCharsets.US_ASCII);
+        int alpnDataLen = 2 + 1 + h2.length + 1 + http11.length;
+        extDos.writeShort(alpnDataLen);
+        extDos.writeShort(1 + h2.length + 1 + http11.length);
+        extDos.writeByte(h2.length);
+        extDos.write(h2);
+        extDos.writeByte(http11.length);
+        extDos.write(http11);
+
+        byte[] extBytes = extStream.toByteArray();
+
+        ByteArrayOutputStream chStream = new ByteArrayOutputStream();
+        DataOutputStream chDos = new DataOutputStream(chStream);
+        chDos.writeShort(0x0303);
+        chDos.write(new byte[32]);
+        chDos.writeByte(0); // session id len
+
+        // 2 Cipher suites: TLS_AES_128_GCM_SHA256 (0x1301) and TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 (0xC02F)
+        chDos.writeShort(4);
+        chDos.writeShort(0x1301);
+        chDos.writeShort(0xC02F);
+
+        chDos.writeByte(1); // comp len
+        chDos.writeByte(0); // comp null
+        chDos.writeShort(extBytes.length);
+        chDos.write(extBytes);
+
+        byte[] chBytes = chStream.toByteArray();
+
+        ByteArrayOutputStream hsStream = new ByteArrayOutputStream();
+        DataOutputStream hsDos = new DataOutputStream(hsStream);
+        hsDos.writeByte(1);
+        hsDos.writeByte((chBytes.length >> 16) & 0xFF);
+        hsDos.writeShort(chBytes.length & 0xFFFF);
+        hsDos.write(chBytes);
+
+        byte[] hsBytes = hsStream.toByteArray();
+
+        ByteArrayOutputStream recStream = new ByteArrayOutputStream();
+        DataOutputStream recDos = new DataOutputStream(recStream);
+        recDos.writeByte(0x16);
+        recDos.writeShort(0x0301);
+        recDos.writeShort(hsBytes.length);
+        recDos.write(hsBytes);
+
+        TlsHelloParser.TlsHelloInfo info = TlsHelloParser.parse(recStream.toByteArray());
+        assertThat(info).isNotNull();
+        assertThat(info.isClientHello()).isTrue();
+        assertThat(info.getAlpnProtocols()).containsExactly("h2", "http/1.1");
+        assertThat(info.getCipherSuites()).containsExactly("TLS_AES_128_GCM_SHA256", "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256");
+    }
 }

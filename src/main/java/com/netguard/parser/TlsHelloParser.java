@@ -42,10 +42,23 @@ public final class TlsHelloParser {
         private final List<Integer> supportedVersions; // Advertised by client in ClientHello (0x002b)
         private final String sniHostname;
         private final boolean splitOrTruncated;
+        private final List<String> alpnProtocols;
+        private final String selectedAlpn;
+        private final List<String> cipherSuites;
+        private final String selectedCipherSuite;
 
         public TlsHelloInfo(HandshakeType handshakeType, int recordVersion, int legacyVersion,
                             Integer negotiatedVersion, List<Integer> supportedVersions,
                             String sniHostname, boolean splitOrTruncated) {
+            this(handshakeType, recordVersion, legacyVersion, negotiatedVersion, supportedVersions,
+                    sniHostname, splitOrTruncated, Collections.emptyList(), null, Collections.emptyList(), null);
+        }
+
+        public TlsHelloInfo(HandshakeType handshakeType, int recordVersion, int legacyVersion,
+                            Integer negotiatedVersion, List<Integer> supportedVersions,
+                            String sniHostname, boolean splitOrTruncated,
+                            List<String> alpnProtocols, String selectedAlpn,
+                            List<String> cipherSuites, String selectedCipherSuite) {
             this.handshakeType = handshakeType;
             this.recordVersion = recordVersion;
             this.legacyVersion = legacyVersion;
@@ -53,6 +66,10 @@ public final class TlsHelloParser {
             this.supportedVersions = supportedVersions != null ? List.copyOf(supportedVersions) : Collections.emptyList();
             this.sniHostname = sniHostname;
             this.splitOrTruncated = splitOrTruncated;
+            this.alpnProtocols = alpnProtocols != null ? List.copyOf(alpnProtocols) : Collections.emptyList();
+            this.selectedAlpn = selectedAlpn;
+            this.cipherSuites = cipherSuites != null ? List.copyOf(cipherSuites) : Collections.emptyList();
+            this.selectedCipherSuite = selectedCipherSuite;
         }
 
         public HandshakeType getHandshakeType() {
@@ -87,6 +104,22 @@ public final class TlsHelloParser {
 
         public boolean isSplitOrTruncated() {
             return splitOrTruncated;
+        }
+
+        public List<String> getAlpnProtocols() {
+            return alpnProtocols;
+        }
+
+        public String getSelectedAlpn() {
+            return selectedAlpn;
+        }
+
+        public List<String> getCipherSuites() {
+            return cipherSuites;
+        }
+
+        public String getSelectedCipherSuite() {
+            return selectedCipherSuite;
         }
 
         /**
@@ -179,25 +212,34 @@ public final class TlsHelloParser {
         String sni = null;
         List<Integer> supportedVersions = new ArrayList<>();
         Integer serverSelectedVersion = null;
+        List<String> cipherSuites = new ArrayList<>();
+        List<String> alpnProtocols = new ArrayList<>();
+        String selectedAlpn = null;
+        String selectedCipherSuite = null;
 
         if (handshakeType == HandshakeType.CLIENT_HELLO) {
             // Cipher Suites: 2-byte length + list
             if (buf.remaining() < 2) {
-                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true);
+                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true, alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
             }
             int cipherSuitesLen = Short.toUnsignedInt(buf.getShort());
             if (buf.remaining() < cipherSuitesLen) {
-                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true);
+                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true, alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
             }
-            buf.position(buf.position() + cipherSuitesLen);
+            int csLimit = buf.position() + cipherSuitesLen;
+            while (buf.position() + 2 <= csLimit) {
+                int csCode = Short.toUnsignedInt(buf.getShort());
+                cipherSuites.add(getCipherSuiteName(csCode));
+            }
+            buf.position(csLimit);
 
             // Compression Methods: 1-byte length + list
             if (buf.remaining() < 1) {
-                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true);
+                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true, alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
             }
             int compMethodsLen = Byte.toUnsignedInt(buf.get());
             if (buf.remaining() < compMethodsLen) {
-                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true);
+                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, null, supportedVersions, null, true, alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
             }
             buf.position(buf.position() + compMethodsLen);
 
@@ -223,6 +265,8 @@ public final class TlsHelloParser {
                         sni = parseSniExtension(buf, extDataLen);
                     } else if (extType == 0x002b) { // supported_versions (RFC 8446)
                         supportedVersions = parseClientSupportedVersions(buf, extDataLen);
+                    } else if (extType == 0x0010) { // ALPN (RFC 7301)
+                        alpnProtocols = parseAlpnExtension(buf, extDataLen);
                     }
 
                     buf.position(nextExtPos);
@@ -231,13 +275,14 @@ public final class TlsHelloParser {
         } else if (handshakeType == HandshakeType.SERVER_HELLO) {
             // Cipher Suite: 2 bytes
             if (buf.remaining() < 2) {
-                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, legacyVersion, supportedVersions, null, true);
+                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, legacyVersion, supportedVersions, null, true, alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
             }
-            buf.getShort();
+            int scsCode = Short.toUnsignedInt(buf.getShort());
+            selectedCipherSuite = getCipherSuiteName(scsCode);
 
             // Compression Method: 1 byte
             if (buf.remaining() < 1) {
-                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, legacyVersion, supportedVersions, null, true);
+                return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion, legacyVersion, supportedVersions, null, true, alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
             }
             buf.get();
 
@@ -263,6 +308,11 @@ public final class TlsHelloParser {
                         if (extDataLen >= 2) {
                             serverSelectedVersion = Short.toUnsignedInt(buf.getShort());
                         }
+                    } else if (extType == 0x0010) { // ALPN
+                        List<String> sAlpn = parseAlpnExtension(buf, extDataLen);
+                        if (!sAlpn.isEmpty()) {
+                            selectedAlpn = sAlpn.get(0);
+                        }
                     }
 
                     buf.position(nextExtPos);
@@ -275,7 +325,8 @@ public final class TlsHelloParser {
         }
 
         return new TlsHelloInfo(handshakeType, recordVersion, legacyVersion,
-                serverSelectedVersion, supportedVersions, sni, isSplit);
+                serverSelectedVersion, supportedVersions, sni, isSplit,
+                alpnProtocols, selectedAlpn, cipherSuites, selectedCipherSuite);
     }
 
     private static String parseSniExtension(ByteBuffer buf, int extLen) {
@@ -303,6 +354,46 @@ public final class TlsHelloParser {
             list.add(Short.toUnsignedInt(buf.getShort()));
         }
         return list;
+    }
+
+    private static List<String> parseAlpnExtension(ByteBuffer buf, int extLen) {
+        List<String> list = new ArrayList<>();
+        if (extLen < 2) return list;
+        int listLen = Short.toUnsignedInt(buf.getShort());
+        int limit = Math.min(buf.position() + listLen, buf.limit());
+        while (buf.position() < limit && buf.remaining() >= 1) {
+            int strLen = Byte.toUnsignedInt(buf.get());
+            if (strLen > 0 && buf.remaining() >= strLen) {
+                byte[] strBytes = new byte[strLen];
+                buf.get(strBytes);
+                list.add(new String(strBytes, StandardCharsets.US_ASCII));
+            } else {
+                break;
+            }
+        }
+        return list;
+    }
+
+    public static String getCipherSuiteName(int code) {
+        return switch (code) {
+            case 0x1301 -> "TLS_AES_128_GCM_SHA256";
+            case 0x1302 -> "TLS_AES_256_GCM_SHA384";
+            case 0x1303 -> "TLS_CHACHA20_POLY1305_SHA256";
+            case 0x1304 -> "TLS_AES_128_CCM_SHA256";
+            case 0x1305 -> "TLS_AES_128_CCM_8_SHA256";
+            case 0xC02B -> "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256";
+            case 0xC02C -> "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384";
+            case 0xC02F -> "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+            case 0xC030 -> "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384";
+            case 0xCCA8 -> "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256";
+            case 0xCCA9 -> "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256";
+            case 0x002F -> "TLS_RSA_WITH_AES_128_CBC_SHA";
+            case 0x0035 -> "TLS_RSA_WITH_AES_256_CBC_SHA";
+            case 0x009C -> "TLS_RSA_WITH_AES_128_GCM_SHA256";
+            case 0x009D -> "TLS_RSA_WITH_AES_256_GCM_SHA384";
+            case 0x000A -> "TLS_RSA_WITH_3DES_EDE_CBC_SHA";
+            default -> String.format("0x%04X", code);
+        };
     }
 
     public static String formatTlsVersion(int version) {

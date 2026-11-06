@@ -1,12 +1,12 @@
-# NetGuard – Local Network Packet Sniffer & Security Analyzer
+# NetGuard 2.0 – Passive Network Investigation & Security Analyzer
 
 [![Java](https://img.shields.io/badge/Java-17%2B-orange.svg)](https://adoptium.net)
 [![JavaFX](https://img.shields.io/badge/JavaFX-21-blue.svg)](https://openjfx.io)
 [![Pcap4J](https://img.shields.io/badge/Pcap4J-1.8.2-green.svg)](https://www.pcap4j.org)
 [![License](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-76%2F76%20Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-99%2F99%20Passing-brightgreen.svg)]()
 
-**NetGuard** is a defensive, educational desktop network analysis application engineered for passively monitoring network interfaces, analyzing packet metadata, inspecting protocols, detecting cleartext credentials and insecure protocols, and identifying suspicious network traffic patterns using explainable heuristics.
+**NetGuard 2.0** is an enterprise-grade defensive and educational desktop network analysis workbench engineered for passively monitoring network interfaces, analyzing packet metadata, inspecting protocols, detecting exposed credentials and insecure channels, and identifying suspicious network traffic patterns using explainable heuristics.
 
 ---
 
@@ -18,7 +18,7 @@ NetGuard is designed exclusively for network administrators, defensive security 
 - **Passive Monitoring Only:** Operates purely in promiscuous or non-promiscuous receive mode. NetGuard does **not** inject packets, transmit spoofed frames, or disrupt network operations.
 - **No Active Exploitation or MITM:** Strictly excludes ARP cache poisoning, rogue DHCP/DNS answers, SSL stripping, TLS decryption, certificate re-signing, and active adversary-in-the-middle operations.
 - **No Password Cracking:** Does not perform brute-force attacks, dictionary audits, hash cracking, or credential verification.
-- **Local Analysis & Zero Telemetry:** All parsing, statistical aggregation, heuristic detection, and report generation take place 100% locally on your workstation. No packet data or telemetry is ever transmitted to cloud services or external servers.
+- **Local Analysis & Zero Telemetry:** All parsing, statistical aggregation, heuristic detection, and report generation execute locally on your workstation. No packet data or telemetry is ever transmitted to cloud services or external servers.
 - **Privacy By Design:** Cleartext credentials observed in transit are redacted (`****`) by default across UI views, exported reports, and sanitized PCAP captures. Raw packet payloads are **never persisted to SQLite database storage**.
 
 > [!IMPORTANT]
@@ -28,7 +28,7 @@ NetGuard is designed exclusively for network administrators, defensive security 
 
 ## 2. Architecture Overview & High-Level Data Flow
 
-NetGuard is built around decoupled modular layers separating packet ingestion, dissection, heuristic detection, statistical aggregation, storage, and JavaFX presentation.
+NetGuard 2.0 is built around decoupled modular layers separating packet ingestion, dissection, heuristic detection, statistical aggregation, flow and host tracking, metadata storage, and JavaFX presentation.
 
 ```mermaid
 flowchart TD
@@ -48,11 +48,17 @@ flowchart TD
     subgraph Dissection["Dissection & Classification Layer"]
         Service --> Parser[PacketParser<br/>Ethernet / VLAN / IPv4 / IPv6 / TCP / UDP / ARP / ICMP]
         Parser --> Classifier[ProtocolClassifier<br/>Payload Precedence & Port Hints]
-        Parser --> TLS[TlsHelloParser<br/>RFC 8446 TLS 1.3 & SNI Extraction]
-        Parser --> DNS[DnsMessageParser<br/>Recursive Compression Pointers]
+        Parser --> TLS[TlsHelloParser<br/>RFC 8446 TLS 1.3, ALPN & IANA Ciphers]
+        Parser --> DNS[DnsMessageParser<br/>Recursive Compression & Answer Records]
     end
 
-    subgraph Detection["Heuristic Detection Engine"]
+    subgraph Investigation["Flow & Host Trackers"]
+        Service --> CT[ConversationTracker<br/>Bidirectional 10k LRU Flows]
+        Service --> HT[HostProfileTracker<br/>Local vs Remote Profiler]
+        Service --> DT[DnsTracker<br/>Query-Response Latency Matching]
+    end
+
+    subgraph Detection["Heuristic Detection Engine (11 Detectors)"]
         Service --> Engine[DetectionEngine]
         Engine --> D1[CleartextCredentialDetector]
         Engine --> D2[InsecureProtocolDetector]
@@ -61,140 +67,74 @@ flowchart TD
         Engine --> D5[ArpSpoofDetector]
         Engine --> D6[SynFloodDetector]
         Engine --> D7[DnsAnomalyDetector]
-    end
-
-    subgraph Aggregation["Analysis & Session Aggregator"]
-        Service --> Stats[StatsAggregator<br/>Rolling Rate, Bandwidth, Talkers]
-        Service --> Reassembler[StreamReassembler<br/>TCP Sequence Assembly & Redaction]
+        Engine --> D8[DnsFailureBurstDetector]
+        Engine --> D9[TcpRetransmissionDetector]
+        Engine --> D10[ExcessiveFanOutDetector]
+        Engine --> D11[TrafficVolumeSpikeDetector]
     end
 
     subgraph Storage["Metadata Persistence Layer"]
-        Service -->|Batched Metadata Only| DB[(SQLite Database<br/>Sessions, Packets Meta, Alerts)]
+        Service -->|Batched Metadata Only| DB[(SQLite Schema v2<br/>Sessions, Bookmarks, Triage Reviews, Alerts)]
     end
 
     subgraph UI["JavaFX 21 Presentation Layer"]
         Service -->|Batched Updates (200ms)| Controller[MainController]
         Controller --> Table[Packet Virtual Table<br/>Bounded Retention 10k]
+        Controller --> Filter[Structured Filter Engine<br/>Live Grammar Validation]
+        Controller --> ConnTab[Connections Tab<br/>Bidirectional Flows]
+        Controller --> HostTab[Hosts Tab<br/>Local vs Remote Breakdown]
+        Controller --> DnsTab[DNS Activity Tab<br/>Transactions & RCODEs]
         Controller --> Hex[HexDumpView with Masking]
-        Controller --> Charts[Traffic & Talkers Charts]
-        Controller --> AlertView[Heuristic Alerts Table]
-        Controller --> Reports[PDF & HTML Exporters]
+        Controller --> Charts[Traffic Rate & Protocol Charts]
+        Controller --> AlertView[Alert Triage & Notes Table]
+        Controller --> Exporters[PCAP Profiles & PDF/HTML Reports]
     end
 ```
 
 ---
 
-## 3. Switched Network Disclosure & Monitoring Scope
-
-When monitoring traffic on modern local area networks, users must understand the physical constraints of switched Ethernet:
-
-> **Switched Network Visibility Disclosure:**
-> In modern switched Ethernet networks, host network interface cards only receive unicast traffic destined for their own MAC address, broadcast traffic, and joined multicast groups. Setting an interface to "promiscuous mode" allows the NIC to capture packets addressed to any MAC on the same physical link, but on a switched LAN, switch ports will not forward unicast frames belonging to other endpoints to your port.
->
-> To monitor broader network traffic defensively, network administrators must configure a **SPAN (Switch Port Analyzer) / mirror port**, deploy a passive hardware **network TAP (Test Access Point)**, or run NetGuard directly on the gateway router, firewall, or endpoint under audit.
-
-NetGuard provides **Demo Mode** out of the box, allowing students, operators, and evaluators to test all sniffer features and heuristics instantly on any system without requiring switch reconfiguration or elevated privileges.
-
----
-
-## 4. Technology Stack & Pinned Dependencies
+## 3. Technology Stack & Pinned Dependencies
 
 | Component | Technology | Version | Purpose |
 | :--- | :--- | :--- | :--- |
-| **Runtime** | Java LTS | 17+ (Tested on Java 17, 21, 25) | Core platform |
+| **Runtime** | Java LTS | 17+ (Temurin JDK 17 verified) | Core platform runtime |
 | **Build System** | Apache Maven | 3.9+ / Maven Wrapper | Reproducible build lifecycle |
 | **Desktop UI** | JavaFX Controls & FXML | 21.0.2 | Hardware-accelerated desktop interface |
 | **Packet Capture** | Pcap4J Core & Static Factory | 1.8.2 | JNA-based capture engine & native bridge |
-| **Storage Engine** | SQLite JDBC | 3.45.2.0 | Metadata-only database with WAL journal |
+| **Storage Engine** | SQLite JDBC | 3.45.2.0 | Schema v2 metadata database with WAL journal |
 | **Reporting** | Apache PDFBox | 3.0.2 | Paginated PDF security audit export |
 | **Logging** | SLF4J & Logback Classic | 2.0.12 / 1.5.3 | High-throughput structured logging |
-| **Unit Testing** | JUnit 5, AssertJ, Mockito | 5.10.2 / 3.25.3 / 5.11.0 | Automated unit & regression suite (76 tests across 25 fixtures) |
+| **Unit Testing** | JUnit 5, AssertJ, Mockito | 5.10.2 / 3.25.3 / 5.11.0 | Automated unit & regression suite (99 tests across 29 fixtures) |
 
 ---
 
-## 5. Prerequisites & Native Capture Setup
-
-NetGuard uses Pcap4J to interface with system packet capture libraries. Native setup varies by operating system:
-
-### Windows (Recommended: Npcap)
-1. Download and install **Npcap** from [https://npcap.com/](https://npcap.com/).
-2. During installation, select **"Install Npcap in WinPcap API-compatible Mode"**.
-3. Pcap4J will automatically bind to `wpcap.dll` and `Packet.dll` in `C:\Windows\System32\Npcap` or `C:\Windows\System32`.
-4. *Non-admin privileges:* Enable **"Support raw 802.11 traffic"** and **"Restrict Npcap driver's access to Administrators only"** if you want to restrict or delegate access.
-
-### Linux (`libpcap`)
-1. Install `libpcap`:
-   ```bash
-   sudo apt-get update && sudo apt-get install -y libpcap-dev
-   ```
-2. To capture packets as a standard non-root user, grant network capabilities to the Java executable:
-   ```bash
-   sudo setcap cap_net_raw,cap_net_admin=eip $(readlink -f $(which java))
-   ```
-
-### macOS (`bpf`)
-1. macOS includes `libpcap` natively.
-2. Packet capture requires read/write permissions on the Berkeley Packet Filter (`/dev/bpf*`):
-   ```bash
-   sudo chmod 640 /dev/bpf*
-   sudo chown root:admin /dev/bpf*
-   ```
-   *(Alternatively, install the ChmodBPF startup daemon distributed with Wireshark).*
-
-### Demo Mode (Zero Prerequisites)
-If native drivers or administrator privileges are not available, start NetGuard with `--demo`. Demo mode parses synthetic PCAP streams in 100% pure Java without binding native libraries.
-
----
-
-## 6. Build and Run Commands
+## 4. Build and Run Commands
 
 The repository includes both standard Maven commands and Maven Wrapper scripts (`./mvnw` for Linux/macOS, `.\mvnw.cmd` for Windows).
 
 ### 1. Run All Automated Unit Tests
 ```bash
-mvn test
+mvn clean test
 ```
-*Executes all 76 automated unit tests across 25 test fixtures covering parsing, heuristic detection, stream reassembly, sanitization, reporting, and SQLite storage.*
+*Executes all 99 automated unit and end-to-end tests across 29 test fixtures covering parsing, grammar evaluation, 11 detectors, bidirectional flow tracking, stream reassembly, 3 export profiles, and SQLite schema v2.*
 
 ### 2. Compile and Package Application Artifacts
 ```bash
 mvn clean package
 ```
-*Generates two build artifacts in `target/`:*
-- `target/netguard-1.0.0.jar` (188 KB) – Standard thin application JAR (requires external dependencies on classpath).
-- `target/netguard-1.0.0-all.jar` (30.8 MB) – Standalone shaded fat JAR containing all bundled dependencies including JavaFX 21, Pcap4J, SQLite JDBC, and PDFBox.
+*Generates build artifacts in `target/`:*
+- `target/netguard-2.0.0.jar` (297 KB) – Standard application JAR.
+- `target/netguard-2.0.0-all.jar` (30.9 MB) – Standalone shaded fat JAR containing all bundled dependencies including JavaFX 21, Pcap4J, SQLite JDBC, and PDFBox.
 
-### 3. Launch the Application via JavaFX Maven Plugin
-```bash
-mvn javafx:run
-```
-
-### 4. Launch Directly into Standalone Demo Mode
-```bash
-mvn javafx:run -Djavafx.args="--demo"
-```
-
-### 5. Running the Packaged Executable Shaded Fat JAR
-Because NetGuard bundles JavaFX and native JNA bindings, execute the shaded fat JAR as follows:
-
-**On Windows:**
+### 3. Launch Directly into Standalone Demo Mode (Zero Native Prerequisites)
 ```powershell
-java -Djna.library.path="C:\Windows\System32\Npcap;C:\Windows\System32" -jar target\netguard-1.0.0-all.jar
+java "-Dnetguard.disableNativeCapture=true" -jar dist\netguard-2.0.0-all.jar --demo
 ```
 
-**On Linux / macOS:**
-```bash
-java -jar target/netguard-1.0.0-all.jar
+### 4. Running the Packaged Shaded Fat JAR with Live Capture (Npcap Required)
+```powershell
+java "-Djna.library.path=C:\Windows\System32\Npcap;C:\Windows\System32" -jar dist\netguard-2.0.0-all.jar
 ```
-
-*To launch the fat JAR directly into Demo Mode, append `--demo`:*
-```bash
-java -jar target/netguard-1.0.0-all.jar --demo
-```
-
----
-
-## 7. Detection Engine & Heuristics Breakdown
 
 NetGuard incorporates 7 specialized, deterministic heuristic detectors. Each finding provides plain-English descriptions, affected endpoints, severity levels, and defensive mitigation guidance:
 
@@ -235,7 +175,7 @@ sequenceDiagram
 ### 3. Weak TLS Detector (`WeakTlsDetector`)
 - **Protocols Flagged:** SSL 2.0, SSL 3.0, TLS 1.0 (`0x0301`), TLS 1.1 (`0x0302`).
 - **RFC 8446 Compliance:** Correctly distinguishes modern TLS 1.3 connections where ServerHello specifies `legacy_version = 0x0303` (TLS 1.2) for middlebox compatibility but negotiates TLS 1.3 (`0x0304`) via the `supported_versions` extension (`0x002b`). Enforces RFC 6066 bounds (SNI 1..255 octets).
-- **Bounded Split TLS Reassembly:** Integrates `TlsHandshakeReassembler` to buffer in-order TCP segments belonging to split ClientHello and ServerHello records (bounded to 16,384 bytes per flow, max 200 concurrent flows, 10s idle expiration), extracting multi-segment SNI and `supported_versions` that cross packet boundaries.
+- **Bounded Split TLS Reassembly:** Integrates `TlsHandshakeReassembler` to buffer sequential in-order TCP segments belonging to split ClientHello and ServerHello records (bounded to 16,384 bytes per flow, max 200 concurrent flows, 10s idle expiration), extracting multi-segment SNI and `supported_versions` that cross packet boundaries. *Limitation:* Out-of-order segments are not buffered and cause the incomplete record to be discarded.
 
 ### 4. Port Scan Detector (`PortScanDetector`)
 - **Heuristic Pattern:** Implements target-specific grouping (`srcIp -> dstIp -> Set<Port>`) tracking the count of distinct destination ports probed within a sliding time window (default: 15 distinct ports within 10 seconds).

@@ -1,8 +1,6 @@
 package com.netguard.capture;
 
-import com.netguard.analysis.SessionSnapshot;
-import com.netguard.analysis.StatsAggregator;
-import com.netguard.analysis.StreamReassembler;
+import com.netguard.analysis.*;
 import com.netguard.config.AppSettings;
 import com.netguard.detect.DetectionEngine;
 import com.netguard.model.*;
@@ -51,6 +49,11 @@ public final class CaptureService {
     private final StreamReassembler streamReassembler;
     private final SqliteRepository sqliteRepository;
     private final AppSettings settings;
+
+    private final ConversationTracker conversationTracker = new ConversationTracker();
+    private final HostProfileTracker hostProfileTracker = new HostProfileTracker();
+    private final DnsTracker dnsTracker = new DnsTracker(hostProfileTracker);
+    private final AlertAggregator alertAggregator = new AlertAggregator();
 
     private CaptureSource currentSource;
     private Session currentSession;
@@ -104,6 +107,22 @@ public final class CaptureService {
 
     public DetectionEngine getDetectionEngine() {
         return detectionEngine;
+    }
+
+    public ConversationTracker getConversationTracker() {
+        return conversationTracker;
+    }
+
+    public HostProfileTracker getHostProfileTracker() {
+        return hostProfileTracker;
+    }
+
+    public DnsTracker getDnsTracker() {
+        return dnsTracker;
+    }
+
+    public AlertAggregator getAlertAggregator() {
+        return alertAggregator;
     }
 
     private void changeState(CaptureState newState) {
@@ -216,6 +235,10 @@ public final class CaptureService {
         // Reset analyzers and detectors for new session boundary
         this.detectionEngine.resetAll();
         this.streamReassembler.reset();
+        this.conversationTracker.clear();
+        this.hostProfileTracker.clear();
+        this.dnsTracker.clear();
+        this.alertAggregator.clear();
         this.statsAggregator = new StatsAggregator(currentSession.getId());
 
         // Save session header in SQLite
@@ -312,8 +335,16 @@ public final class CaptureService {
                 // 2. Stateful TCP stream reassembly
                 streamReassembler.processPacket(packet);
 
+                // 2b. Track conversations, host profiles, and passive DNS
+                conversationTracker.processPacket(packet);
+                hostProfileTracker.processPacket(packet);
+                dnsTracker.processPacket(packet);
+
                 // 3. Run defensive security detectors
                 List<Alert> alerts = detectionEngine.analyze(packet);
+                for (Alert a : alerts) {
+                    alertAggregator.processAlert(a);
+                }
 
                 // 4. Update aggregated stats
                 statsAggregator.recordPacket(packet);

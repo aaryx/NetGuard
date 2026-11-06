@@ -50,6 +50,11 @@ public final class PacketRecord {
     // Bounded in-memory raw packet bytes
     private final byte[] rawBytes;
 
+    // Security & investigation metadata
+    private final Severity alertSeverity;
+    private final boolean bookmarked;
+    private final String bookmarkNote;
+
     public PacketRecord(Builder builder) {
         this.id = builder.id;
         this.sessionId = Objects.requireNonNull(builder.sessionId, "sessionId cannot be null");
@@ -91,6 +96,10 @@ public final class PacketRecord {
 
         // Defensive copy of raw bytes
         this.rawBytes = builder.rawBytes != null ? builder.rawBytes.clone() : new byte[0];
+
+        this.alertSeverity = builder.alertSeverity;
+        this.bookmarked = builder.bookmarked;
+        this.bookmarkNote = builder.bookmarkNote != null ? builder.bookmarkNote : "";
     }
 
     public long getId() {
@@ -224,6 +233,63 @@ public final class PacketRecord {
         return new byte[0];
     }
 
+    public Severity getAlertSeverity() {
+        return alertSeverity;
+    }
+
+    public boolean isBookmarked() {
+        return bookmarked;
+    }
+
+    public String getBookmarkNote() {
+        return bookmarkNote;
+    }
+
+    public Builder toBuilder() {
+        Builder b = new Builder();
+        b.id = this.id;
+        b.sessionId = this.sessionId;
+        b.timestamp = this.timestamp;
+        b.sourceMac = this.sourceMac;
+        b.destMac = this.destMac;
+        b.sourceIp = this.sourceIp;
+        b.destIp = this.destIp;
+        b.sourcePort = this.sourcePort;
+        b.destPort = this.destPort;
+        b.protocol = this.protocol;
+        b.capturedLength = this.capturedLength;
+        b.wireLength = this.wireLength;
+        b.summary = this.summary;
+        b.linkLayerType = this.linkLayerType;
+        b.linkType = this.linkType;
+        b.tcpSequenceNumber = this.tcpSequenceNumber;
+        b.tcpAcknowledgmentNumber = this.tcpAcknowledgmentNumber;
+        b.tcpFlagsSummary = this.tcpFlagsSummary;
+        b.syn = this.syn;
+        b.ack = this.ack;
+        b.fin = this.fin;
+        b.rst = this.rst;
+        b.psh = this.psh;
+        b.urg = this.urg;
+        b.payloadOffset = this.payloadOffset;
+        b.payloadLength = this.payloadLength;
+        b.layerDetails = new LinkedHashMap<>(this.layerDetails);
+        b.rawBytes = this.rawBytes;
+        b.alertSeverity = this.alertSeverity;
+        b.bookmarked = this.bookmarked;
+        b.bookmarkNote = this.bookmarkNote;
+        return b;
+    }
+
+    public PacketRecord withAlertSeverity(Severity severity) {
+        if (this.alertSeverity == severity) return this;
+        return toBuilder().alertSeverity(severity).build();
+    }
+
+    public PacketRecord withBookmark(boolean bookmarked, String note) {
+        return toBuilder().bookmarked(bookmarked).bookmarkNote(note != null ? note : "").build();
+    }
+
     /**
      * Formatted endpoints representation (e.g. 192.168.1.5:443 -> 192.168.1.1:52123).
      */
@@ -273,6 +339,9 @@ public final class PacketRecord {
         private int payloadLength = 0;
         private Map<String, Map<String, String>> layerDetails = new LinkedHashMap<>();
         private byte[] rawBytes;
+        private Severity alertSeverity;
+        private boolean bookmarked;
+        private String bookmarkNote = "";
 
         public Builder id(long id) {
             this.id = id;
@@ -416,6 +485,21 @@ public final class PacketRecord {
 
         public Builder rawBytes(byte[] rawBytes) {
             this.rawBytes = rawBytes;
+            return this;
+        }
+
+        public Builder alertSeverity(Severity alertSeverity) {
+            this.alertSeverity = alertSeverity;
+            return this;
+        }
+
+        public Builder bookmarked(boolean bookmarked) {
+            this.bookmarked = bookmarked;
+            return this;
+        }
+
+        public Builder bookmarkNote(String bookmarkNote) {
+            this.bookmarkNote = bookmarkNote != null ? bookmarkNote : "";
             return this;
         }
 

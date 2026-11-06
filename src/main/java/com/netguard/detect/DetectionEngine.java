@@ -29,6 +29,11 @@ public final class DetectionEngine {
         register(new ArpSpoofDetector(), true);
         register(new SynFloodDetector(), true);
         register(new DnsAnomalyDetector(), true);
+        // NetGuard 2.0 Detectors
+        register(new DnsFailureBurstDetector(), true);
+        register(new TcpRetransmissionDetector(), true);
+        register(new ExcessiveFanOutDetector(), true);
+        register(new TrafficVolumeSpikeDetector(), true);
     }
 
     public synchronized void register(Detector detector, boolean enabled) {

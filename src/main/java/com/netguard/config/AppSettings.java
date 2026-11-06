@@ -34,6 +34,11 @@ public final class AppSettings {
         detectorToggles.put("DET-ARP-SPOOF", true);
         detectorToggles.put("DET-SYN-FLOOD", true);
         detectorToggles.put("DET-DNS-ANOMALY", true);
+        // NetGuard 2.0 Detectors
+        detectorToggles.put("dns-failure-burst", true);
+        detectorToggles.put("tcp-retransmission-spike", true);
+        detectorToggles.put("excessive-fan-out", true);
+        detectorToggles.put("traffic-volume-spike", true);
     }
 
     public boolean isMaskCredentials() { return maskCredentials; }

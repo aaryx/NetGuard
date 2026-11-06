@@ -63,9 +63,16 @@ public final class DnsMessageParser {
         private final int answerCount;
         private final int authorityCount;
         private final int additionalCount;
+        private final List<String> answers;
 
         public DnsMessageInfo(int transactionId, boolean response, int opcode, int rcode,
                               List<DnsQuestion> questions, int answerCount, int authorityCount, int additionalCount) {
+            this(transactionId, response, opcode, rcode, questions, answerCount, authorityCount, additionalCount, Collections.emptyList());
+        }
+
+        public DnsMessageInfo(int transactionId, boolean response, int opcode, int rcode,
+                              List<DnsQuestion> questions, int answerCount, int authorityCount, int additionalCount,
+                              List<String> answers) {
             this.transactionId = transactionId;
             this.response = response;
             this.opcode = opcode;
@@ -74,6 +81,7 @@ public final class DnsMessageParser {
             this.answerCount = answerCount;
             this.authorityCount = authorityCount;
             this.additionalCount = additionalCount;
+            this.answers = answers != null ? List.copyOf(answers) : Collections.emptyList();
         }
 
         public int getTransactionId() {
@@ -96,12 +104,28 @@ public final class DnsMessageParser {
             return rcode;
         }
 
+        public String getRcodeName() {
+            return switch (rcode) {
+                case 0 -> "NOERROR";
+                case 1 -> "FORMERR";
+                case 2 -> "SERVFAIL";
+                case 3 -> "NXDOMAIN";
+                case 4 -> "NOTIMP";
+                case 5 -> "REFUSED";
+                default -> "RCODE" + rcode;
+            };
+        }
+
         public List<DnsQuestion> getQuestions() {
             return questions;
         }
 
         public int getAnswerCount() {
             return answerCount;
+        }
+
+        public List<String> getAnswers() {
+            return answers;
         }
 
         public int getAuthorityCount() {
@@ -166,7 +190,34 @@ public final class DnsMessageParser {
             questions.add(new DnsQuestion(name, qtype, qclass, labels));
         }
 
-        return new DnsMessageInfo(txId, isResponse, opcode, rcode, questions, anCount, nsCount, arCount);
+        List<String> answers = new ArrayList<>();
+        if (isResponse && anCount > 0) {
+            int maxAnswers = Math.min(anCount, 50);
+            for (int i = 0; i < maxAnswers && buf.hasRemaining(); i++) {
+                String aName = readDomainName(payload, offset, length, buf, new ArrayList<>());
+                if (aName == null || buf.remaining() < 10) break;
+                int aType = Short.toUnsignedInt(buf.getShort());
+                int aClass = Short.toUnsignedInt(buf.getShort());
+                long ttl = Integer.toUnsignedLong(buf.getInt());
+                int rdLen = Short.toUnsignedInt(buf.getShort());
+                if (buf.remaining() < rdLen) break;
+
+                if (aType == 1 && rdLen == 4) { // A record (IPv4)
+                    int b1 = Byte.toUnsignedInt(buf.get());
+                    int b2 = Byte.toUnsignedInt(buf.get());
+                    int b3 = Byte.toUnsignedInt(buf.get());
+                    int b4 = Byte.toUnsignedInt(buf.get());
+                    answers.add(b1 + "." + b2 + "." + b3 + "." + b4);
+                } else if (aType == 5) { // CNAME
+                    String cname = readDomainName(payload, offset, length, buf, new ArrayList<>());
+                    if (cname != null) answers.add(cname);
+                } else {
+                    buf.position(buf.position() + rdLen);
+                }
+            }
+        }
+
+        return new DnsMessageInfo(txId, isResponse, opcode, rcode, questions, anCount, nsCount, arCount, answers);
     }
 
     private static String readDomainName(byte[] raw, int baseOffset, int maxLen, ByteBuffer buf, List<String> labelsOut) {

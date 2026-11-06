@@ -262,4 +262,137 @@ class ExportSanitizerTest {
         assertThat(text).doesNotContain("MySecretFtpPassword");
         assertThat(text).contains("PASS " + CredentialRedactor.MASK_PLACEHOLDER);
     }
+
+    @Test
+    void testHeadersOnlyProfileStripsPayloadAndValidatesChecksums() throws IOException {
+        String sensitivePayload = "POST /api HTTP/1.1\r\nAuthorization: Bearer confidential_jwt_token_123\r\n\r\nsecret_data";
+        byte[] raw = buildSyntheticIpv4TcpPacket(sensitivePayload);
+
+        PacketRecord record = PacketRecord.builder()
+                .id(201)
+                .sessionId("test-session")
+                .timestamp(Instant.now())
+                .sourceMac("00:AA:BB:CC:DD:EE")
+                .destMac("00:11:22:33:44:55")
+                .sourceIp("10.0.0.1")
+                .destIp("10.0.0.2")
+                .sourcePort(54321)
+                .destPort(80)
+                .protocol(Protocol.HTTP)
+                .linkType(1)
+                .payloadOffset(54)
+                .payloadLength(sensitivePayload.length())
+                .rawBytes(raw)
+                .summary("HTTP POST")
+                .build();
+
+        List<RawPacket> sanitizedList = ExportSanitizer.sanitizePackets(List.of(record), ExportSanitizer.ExportProfile.HEADERS_ONLY);
+        assertThat(sanitizedList).hasSize(1);
+        RawPacket sanitized = sanitizedList.get(0);
+        byte[] data = sanitized.getData();
+
+        // Length must be exactly 54 bytes (14 Ethernet + 20 IP + 20 TCP, 0 payload!)
+        assertThat(data.length).isEqualTo(54);
+
+        // IPv4 total length field must be 40 bytes (20 IP + 20 TCP)
+        int ipTotalLen = ((data[14 + 2] & 0xFF) << 8) | (data[14 + 3] & 0xFF);
+        assertThat(ipTotalLen).isEqualTo(40);
+
+        // Checksums must be valid
+        assertThat(verifyInternetChecksum(data, 14, 20)).isZero();
+        assertThat(verifyTcpChecksumIpv4(data, 14, 34, 20)).isZero();
+
+        // No sensitive payload data present
+        String text = new String(data, StandardCharsets.ISO_8859_1);
+        assertThat(text).doesNotContain("confidential_jwt_token");
+        assertThat(text).doesNotContain("secret_data");
+    }
+
+    @Test
+    void testAnonymizedHeadersOnlyProfilePseudonymizesAddressesConsistently() throws IOException {
+        byte[] raw1 = buildSyntheticIpv4TcpPacket("Packet 1 data");
+        byte[] raw2 = buildSyntheticIpv4TcpPacket("Packet 2 data");
+
+        PacketRecord rec1 = PacketRecord.builder()
+                .id(301)
+                .sessionId("test-session")
+                .timestamp(Instant.now())
+                .sourceMac("00:AA:BB:CC:DD:EE")
+                .destMac("00:11:22:33:44:55")
+                .sourceIp("192.168.1.100")
+                .destIp("192.168.1.1")
+                .sourcePort(50000)
+                .destPort(80)
+                .protocol(Protocol.HTTP)
+                .linkType(1)
+                .payloadOffset(54)
+                .payloadLength(13)
+                .rawBytes(raw1)
+                .summary("HTTP 1")
+                .build();
+
+        PacketRecord rec2 = PacketRecord.builder()
+                .id(302)
+                .sessionId("test-session")
+                .timestamp(Instant.now().plusMillis(10))
+                .sourceMac("00:AA:BB:CC:DD:EE")
+                .destMac("00:11:22:33:44:55")
+                .sourceIp("192.168.1.100")
+                .destIp("192.168.1.1")
+                .sourcePort(50000)
+                .destPort(80)
+                .protocol(Protocol.HTTP)
+                .linkType(1)
+                .payloadOffset(54)
+                .payloadLength(13)
+                .rawBytes(raw2)
+                .summary("HTTP 2")
+                .build();
+
+        List<RawPacket> anonList = ExportSanitizer.sanitizePackets(List.of(rec1, rec2), ExportSanitizer.ExportProfile.ANONYMIZED_HEADERS_ONLY);
+        assertThat(anonList).hasSize(2);
+
+        byte[] pkt1 = anonList.get(0).getData();
+        byte[] pkt2 = anonList.get(1).getData();
+
+        // Verify payload stripped
+        assertThat(pkt1.length).isEqualTo(54);
+        assertThat(pkt2.length).isEqualTo(54);
+
+        // Verify original IPs are NOT present
+        // 192.168.1.100 is byte[] { (byte)192, (byte)168, 1, 100 }
+        assertThat(pkt1[26]).isEqualTo((byte) 10); // Source pseudonym begins with 10.0.x.x
+        assertThat(pkt1[30]).isEqualTo((byte) 10); // Dest pseudonym begins with 10.0.x.x
+
+        // Verify consistency across packets: same host gets identical synthetic IP and MAC in pkt1 and pkt2!
+        assertThat(pkt1[26]).isEqualTo(pkt2[26]);
+        assertThat(pkt1[27]).isEqualTo(pkt2[27]);
+        assertThat(pkt1[28]).isEqualTo(pkt2[28]);
+        assertThat(pkt1[29]).isEqualTo(pkt2[29]);
+
+        assertThat(pkt1[0]).isEqualTo(pkt2[0]); // MAC consistency
+        assertThat(pkt1[6]).isEqualTo(pkt2[6]);
+
+        // Checksums must be valid on the anonymized frames
+        assertThat(verifyInternetChecksum(pkt1, 14, 20)).isZero();
+        assertThat(verifyTcpChecksumIpv4(pkt1, 14, 34, 20)).isZero();
+        assertThat(verifyInternetChecksum(pkt2, 14, 20)).isZero();
+        assertThat(verifyTcpChecksumIpv4(pkt2, 14, 34, 20)).isZero();
+    }
+
+    @Test
+    void testExportManifestGeneration() {
+        ExportManifest manifest = new ExportManifest(
+                "exp-123", "sess-456", "Headers-Only",
+                Instant.now(), 50, 50, 10000L, 2700L,
+                "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                List.of("Stripped transport payloads", "Recalculated TCP/UDP checksums")
+        );
+
+        String json = manifest.toJson();
+        assertThat(json).contains("\"exportId\": \"exp-123\"");
+        assertThat(json).contains("\"profile\": \"Headers-Only\"");
+        assertThat(json).contains("\"sha256Checksum\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\"");
+        assertThat(json).contains("Stripped transport payloads");
+    }
 }

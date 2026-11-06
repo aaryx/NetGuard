@@ -3,6 +3,8 @@ package com.netguard.analysis;
 import com.netguard.model.PacketRecord;
 import com.netguard.privacy.CredentialRedactor;
 
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -111,9 +113,13 @@ public final class StreamReassembler {
         }
     }
 
+    public static int compareSeq(long s1, long s2) {
+        return (int) (s1 - s2);
+    }
+
     private static final class FlowDirectionState {
         Long nextExpectedSeq = null;
-        final TreeMap<Long, byte[]> outOfOrderSegments = new TreeMap<>();
+        final TreeMap<Long, byte[]> outOfOrderSegments = new TreeMap<>(StreamReassembler::compareSeq);
     }
 
     private static final class ConversationSession {
@@ -195,13 +201,14 @@ public final class StreamReassembler {
                                      boolean isClient, long seq, byte[] payload) {
         if (flow.nextExpectedSeq == null) {
             // Initial sequence number for this direction
-            flow.nextExpectedSeq = seq;
+            flow.nextExpectedSeq = seq & 0xFFFFFFFFL;
         }
 
         long expected = flow.nextExpectedSeq;
+        int diff = (int) (seq - expected);
 
-        if (seq < expected) {
-            long overlap = expected - seq;
+        if (diff < 0) {
+            long overlap = -diff;
             if (overlap >= payload.length) {
                 return; // Entirely duplicate retransmission; drop
             }
@@ -211,30 +218,32 @@ public final class StreamReassembler {
             System.arraycopy(payload, (int) overlap, trimmed, 0, newLen);
             payload = trimmed;
             seq = expected;
+            diff = 0;
         }
 
-        if (seq == expected) {
+        if (diff == 0) {
             // Sequential segment
             conv.stream.appendDirectionalData(isClient, payload);
-            flow.nextExpectedSeq = expected + payload.length;
+            flow.nextExpectedSeq = (expected + payload.length) & 0xFFFFFFFFL;
 
             // Check if buffered out-of-order segments can now be drained sequentially
             while (!flow.outOfOrderSegments.isEmpty()) {
                 Long nextKey = flow.outOfOrderSegments.firstKey();
-                if (nextKey <= flow.nextExpectedSeq) {
+                int kDiff = (int) (nextKey - flow.nextExpectedSeq);
+                if (kDiff <= 0) {
                     byte[] oooData = flow.outOfOrderSegments.remove(nextKey);
-                    if (nextKey < flow.nextExpectedSeq) {
-                        long ov = flow.nextExpectedSeq - nextKey;
+                    if (kDiff < 0) {
+                        long ov = -kDiff;
                         if (ov < oooData.length) {
                             int rem = (int) (oooData.length - ov);
                             byte[] tr = new byte[rem];
                             System.arraycopy(oooData, (int) ov, tr, 0, rem);
                             conv.stream.appendDirectionalData(isClient, tr);
-                            flow.nextExpectedSeq += rem;
+                            flow.nextExpectedSeq = (flow.nextExpectedSeq + rem) & 0xFFFFFFFFL;
                         }
                     } else {
                         conv.stream.appendDirectionalData(isClient, oooData);
-                        flow.nextExpectedSeq += oooData.length;
+                        flow.nextExpectedSeq = (flow.nextExpectedSeq + oooData.length) & 0xFFFFFFFFL;
                     }
                 } else {
                     break;
@@ -243,7 +252,7 @@ public final class StreamReassembler {
         } else {
             // Out-of-order segment (gap detected)
             if (flow.outOfOrderSegments.size() < 100) { // Bound buffer
-                flow.outOfOrderSegments.put(seq, payload);
+                flow.outOfOrderSegments.put(seq & 0xFFFFFFFFL, payload);
             }
             // If gap exceeds 5 segments ahead, emit an explicit gap marker and advance
             if (flow.outOfOrderSegments.size() > 5) {
@@ -252,6 +261,20 @@ public final class StreamReassembler {
                 flow.nextExpectedSeq = earliestNext;
             }
         }
+    }
+
+    public synchronized byte[] getReassembledBytes(String srcIp, int srcPort, String dstIp, int dstPort, boolean clientToServer) {
+        ConversationStream stream = getStream(srcIp, srcPort, dstIp, dstPort);
+        if (stream == null) return new byte[0];
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        for (StreamChunk chunk : stream.getChunks()) {
+            if (chunk.isClientToServer() == clientToServer && !chunk.isGapMarker()) {
+                try {
+                    baos.write(chunk.getText().getBytes(StandardCharsets.ISO_8859_1));
+                } catch (IOException ignored) {}
+            }
+        }
+        return baos.toByteArray();
     }
 
     public ConversationStream getStream(String srcIp, int srcPort, String dstIp, int dstPort) {

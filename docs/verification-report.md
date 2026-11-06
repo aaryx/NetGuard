@@ -3,7 +3,7 @@
 **Date:** November 6, 2026  
 **Project:** NetGuard – Local Network Packet Sniffer & Security Analyzer  
 **Workspace:** `D:\Project\NetGuard`  
-**Test Suite Status:** **76 Tests Run, 0 Failures, 0 Errors, 0 Skipped (100% Passing)**  
+**Test Suite Status:** **76 Tests Run, 0 Failures, 0 Errors, 0 Skipped (76 of 76 Passing)**  
 **Artifact Size:** `target/netguard-1.0.0-all.jar` (30,839,475 bytes / ~30.8 MB)  
 
 ---
@@ -18,7 +18,7 @@ All requirements were verified against actual execution logs and deterministic t
 
 ## 2. Test Execution Baseline
 
-The complete automated test suite was executed via Maven Surefire 3.2.5 on Java 25 (Java 17 source/target compatibility):
+The complete automated test suite was executed via Maven Surefire 3.2.5 natively under Eclipse Temurin JDK 17 (OpenJDK 17.0.20.1+1) with Java 17 bytecode targeting (`<maven.compiler.release>17</maven.compiler.release>`):
 
 ```bash
 mvn clean package
@@ -105,11 +105,14 @@ This dependency was eliminated:
 
 ## 5. Split TLS Handshake Resolution
 
-### 5.1 Architecture & Limitations
+### 5.1 Architecture & In-Order Limitation
 In earlier revisions, single-packet dissection in `PacketParser` and `WeakTlsDetector` only inspected transport payloads per-packet. If a ClientHello or ServerHello crossed TCP packet boundaries, the initial packet was marked `isSplitOrTruncated = true`, but subsequent segments (carrying cipher suites, SNI, or `supported_versions`) were skipped.
 
-### 5.2 Implementation ([`TlsHandshakeReassembler.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/parser/TlsHandshakeReassembler.java))
-Implemented bounded TCP stream reassembly for TLS handshake records:
+**Implementation & Operational Constraint:**
+`TlsHandshakeReassembler` buffers sequential in-order TCP segments matching `nextExpectedSeq`. While it successfully reassembles multi-segment ClientHello/ServerHello records arriving in sequence, it does **not** support out-of-order segment reassembly. If a split segment arrives out of order or with sequence gaps, the partial record buffer is reset and the split handshake analysis is skipped.
+
+### 5.2 Implementation Details (`TlsHandshakeReassembler.java`)
+Bounded stream reassembly for TLS handshake records:
 - Identifies initial TLS Handshake records (type `0x16`).
 - Inspects 2-byte TLS record length (capped at RFC 8446 maximum of 16,384 bytes).
 - Caches partial segments per directional flow (`srcIp:srcPort -> dstIp:dstPort`) in an LRU bounded map (maximum 200 concurrent flows, 10-second idle expiration).
@@ -147,7 +150,7 @@ The privacy suite was updated with targeted assertions ensuring that no fake sec
 6. **Sanitized PCAP Export:** Recomputed IPv4/TCP checksums and payload replacement verified.
 7. **Reassembled TCP Stream (Follow Stream):** Continuous directional turn masking redacts secrets split across TCP segment boundaries.
 8. **Default Masked HexDumpView:** Renders `[REDACTED_SECRET]` in place of cleartext credentials.
-9. **Temporary Unmasked Viewing:** Toggling `maskCredentials = false` allows the operator to inspect raw bytes in memory, **while persistent outputs (SQLite file, HTML report, PDF report, PCAP export) remain 100% sanitized**.
+9. **Temporary Unmasked Viewing:** Toggling `maskCredentials = false` allows the operator to inspect raw bytes in memory, **while persistent outputs (SQLite file, HTML report, PDF report, PCAP export) remain sanitized against monitored credential patterns**.
 
 ---
 
@@ -168,8 +171,15 @@ The privacy suite was updated with targeted assertions ensuring that no fake sec
 
 ---
 
-## 8. Remaining Operational Limitations
+## 8. Remaining Operational Limitations & Environmental Constraints
 
 1. **Switched LAN Topology:** Passive packet capture without a configured switch SPAN/mirror port or hardware network TAP is physically constrained to local unicast, broadcast, and multicast traffic.
 2. **TLS Decrypted Payload Opacity:** NetGuard does not intercept TLS certificates, decrypt TLS sessions, or inject MITM proxies. Analysis on encrypted streams is confined to outer protocol headers, ServerHello / ClientHello metadata, SNI, and negotiated cipher suites.
-3. **Visual Monitor Rendering:** While 100% of JavaFX controllers, views, charts, and exports are automated and verified via integration tests on the JavaFX Application Thread, visual inspection on a physical desktop monitor requires an active desktop window manager.
+3. **Split TLS In-Order Segment Constraint:** Bounded TLS handshake reassembly requires sequential, in-order TCP segments matching `nextExpectedSeq`. Out-of-order segment buffering is not supported; non-sequential segments result in buffer reset.
+4. **Visual Monitor Interaction:** Automated controller tests (`GuiSmokeCheckTest`) verify all controller data bindings, state transitions, table populations, and exports on the JavaFX Application Thread. However, physical monitor rendering (human visual inspection of pixels, fonts, and window resizing) remains **NOT VERIFIED** in headless environments.
+5. **Platform-Specific Packaging:** The packaged fat JAR (`netguard-1.0.0-all.jar`) bundles JavaFX binaries targeting the build platform (**Windows x86_64 / amd64**). To run on Linux or macOS, use the platform-specific Maven build (`./mvnw javafx:run`) or provide matching JavaFX runtime modules.
+6. **Native Capture Prerequisites:** Live packet capture requires a Java 17+ JRE and an installed packet capture driver:
+   - **Windows:** Npcap installed with "WinPcap API-compatible Mode" selected.
+   - **Linux:** `libpcap` installed with `cap_net_raw,cap_net_admin` capabilities granted to the Java binary.
+   - Without these prerequisites, Live Capture cannot run, but **Demo Mode** remains fully operational.
+7. **Live Capture Administrator Privilege Constraint:** Pcap4J successfully detects and binds to the native Npcap library (`Npcap version 1.88, based on libpcap version 1.10.6`). On Windows systems where Npcap is configured with *"Restrict Npcap driver's access to Administrators only"*, adapter enumeration (`Pcaps.findAllDevs()`) requires an elevated administrator command prompt or service token. In strict accordance with defensive security guidelines prohibiting automated privilege elevation or bypass, Live Capture is recorded as **NOT VERIFIED**. A 3-second timeout protection was implemented in `InterfaceProvider` to prevent unprivileged UI hangs.

@@ -150,4 +150,34 @@ class StreamReassemblerTest {
         assertThat(result).doesNotContain("SplitSecretPassword777");
         assertThat(result).contains("password=" + CredentialRedactor.MASK_PLACEHOLDER);
     }
+
+    @Test
+    void testSequenceNumberWraparound() {
+        String srcIp = "10.0.0.1";
+        int srcPort = 40005;
+        String dstIp = "10.0.0.2";
+        int dstPort = 80;
+
+        // Sequence number right near 2^32 - 1
+        long seq1 = 4294967290L; // 6 bytes before wraparound
+        byte[] seg1 = "ABCDEF".getBytes(StandardCharsets.ISO_8859_1); // 6 bytes -> ends at 4294967296 = 0
+        long seq2 = 0L; // wrapped sequence number
+        byte[] seg2 = "GHIJK".getBytes(StandardCharsets.ISO_8859_1); // 5 bytes
+
+        reassembler.processPacket(buildTcpSegment(srcIp, srcPort, dstIp, dstPort, seq1, seg1));
+        reassembler.processPacket(buildTcpSegment(srcIp, srcPort, dstIp, dstPort, seq2, seg2));
+
+        StreamReassembler.ConversationStream stream = reassembler.getStream(srcIp, srcPort, dstIp, dstPort);
+        assertThat(stream).isNotNull();
+
+        StringBuilder fullText = new StringBuilder();
+        for (StreamReassembler.StreamChunk c : stream.getChunks()) {
+            fullText.append(c.getText());
+        }
+
+        assertThat(fullText.toString()).isEqualTo("ABCDEFGHIJK");
+
+        byte[] rawBytes = reassembler.getReassembledBytes(srcIp, srcPort, dstIp, dstPort, true);
+        assertThat(new String(rawBytes, StandardCharsets.ISO_8859_1)).isEqualTo("ABCDEFGHIJK");
+    }
 }

@@ -23,6 +23,9 @@ public final class SessionSnapshot {
     private final Map<String, Long> topTalkersBytes; // Host -> Bytes
     private final double packetsPerSecond;
     private final Map<Long, Integer> packetRateSeries; // Second timestamp -> count
+    private final long localBytes;
+    private final long remoteBytes;
+    private final long dnsFailures;
 
     public SessionSnapshot(String sessionId, Instant timestamp, long totalPackets, long totalBytes,
                            long nativeDrops, long appDrops,
@@ -31,6 +34,18 @@ public final class SessionSnapshot {
                            Map<String, Long> topTalkersBytes,
                            double packetsPerSecond,
                            Map<Long, Integer> packetRateSeries) {
+        this(sessionId, timestamp, totalPackets, totalBytes, nativeDrops, appDrops,
+                alertsBySeverity, protocolCounts, topTalkersBytes, packetsPerSecond, packetRateSeries, 0, 0, 0);
+    }
+
+    public SessionSnapshot(String sessionId, Instant timestamp, long totalPackets, long totalBytes,
+                           long nativeDrops, long appDrops,
+                           Map<Severity, Long> alertsBySeverity,
+                           Map<Protocol, Long> protocolCounts,
+                           Map<String, Long> topTalkersBytes,
+                           double packetsPerSecond,
+                           Map<Long, Integer> packetRateSeries,
+                           long localBytes, long remoteBytes, long dnsFailures) {
         this.sessionId = sessionId;
         this.timestamp = timestamp;
         this.totalPackets = totalPackets;
@@ -42,6 +57,9 @@ public final class SessionSnapshot {
         this.topTalkersBytes = Collections.unmodifiableMap(topTalkersBytes);
         this.packetsPerSecond = packetsPerSecond;
         this.packetRateSeries = Collections.unmodifiableMap(packetRateSeries);
+        this.localBytes = localBytes;
+        this.remoteBytes = remoteBytes;
+        this.dnsFailures = dnsFailures;
     }
 
     public String getSessionId() { return sessionId; }
@@ -55,6 +73,9 @@ public final class SessionSnapshot {
     public Map<String, Long> getTopTalkersBytes() { return topTalkersBytes; }
     public double getPacketsPerSecond() { return packetsPerSecond; }
     public Map<Long, Integer> getPacketRateSeries() { return packetRateSeries; }
+    public long getLocalBytes() { return localBytes; }
+    public long getRemoteBytes() { return remoteBytes; }
+    public long getDnsFailures() { return dnsFailures; }
 
     public long getTotalAlerts() {
         return alertsBySeverity.values().stream().mapToLong(Long::longValue).sum();

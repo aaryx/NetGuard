@@ -11,6 +11,7 @@ import java.net.InetAddress;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.*;
 
 /**
  * Discovers and queries network adapters using Pcap4J native bindings,
@@ -18,6 +19,7 @@ import java.util.List;
  */
 public final class InterfaceProvider {
     private static final Logger log = LoggerFactory.getLogger(InterfaceProvider.class);
+    private static final long ENUMERATION_TIMEOUT_SECONDS = 3;
 
     private InterfaceProvider() {}
 
@@ -29,6 +31,26 @@ public final class InterfaceProvider {
     }
 
     /**
+     * Safely executes Pcaps.findAllDevs() with a timeout to guard against hangs on unprivileged systems.
+     */
+    private static List<PcapNetworkInterface> findAllDevsWithTimeout() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "NetGuard-PcapDiscovery");
+            t.setDaemon(true);
+            return t;
+        });
+        try {
+            Future<List<PcapNetworkInterface>> future = executor.submit(Pcaps::findAllDevs);
+            return future.get(ENUMERATION_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+        } catch (TimeoutException te) {
+            log.warn("Native interface enumeration timed out after {}s. Npcap driver access may require Administrator privileges.", ENUMERATION_TIMEOUT_SECONDS);
+            return Collections.emptyList();
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    /**
      * Checks if native packet capture library (libpcap/Npcap) is installed and loadable.
      */
     public static boolean isNativeCaptureAvailable() {
@@ -36,8 +58,8 @@ public final class InterfaceProvider {
             return false;
         }
         try {
-            Pcaps.findAllDevs();
-            return true;
+            List<PcapNetworkInterface> devs = findAllDevsWithTimeout();
+            return devs != null;
         } catch (Throwable t) {
             log.debug("Native packet capture is not available: {}", t.getMessage());
             return false;
@@ -55,7 +77,7 @@ public final class InterfaceProvider {
         }
         List<NetworkInterfaceInfo> result = new ArrayList<>();
         try {
-            List<PcapNetworkInterface> allDevs = Pcaps.findAllDevs();
+            List<PcapNetworkInterface> allDevs = findAllDevsWithTimeout();
             if (allDevs != null) {
                 for (PcapNetworkInterface dev : allDevs) {
                     List<String> ipList = new ArrayList<>();

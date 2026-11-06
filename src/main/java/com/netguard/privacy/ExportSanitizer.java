@@ -4,7 +4,9 @@ import com.netguard.capture.RawPacket;
 import com.netguard.model.PacketRecord;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Sanitizes packet records and raw packets for privacy-safe PCAP and report exports.
@@ -23,18 +25,145 @@ import java.util.List;
  */
 public final class ExportSanitizer {
 
+    public enum ExportProfile {
+        CREDENTIAL_SANITIZED("Credential-Sanitized"),
+        HEADERS_ONLY("Headers-Only"),
+        ANONYMIZED_HEADERS_ONLY("Anonymized Headers-Only");
+
+        private final String label;
+        ExportProfile(String label) { this.label = label; }
+        public String getLabel() { return label; }
+    }
+
     private ExportSanitizer() {}
 
     /**
-     * Sanitizes a list of PacketRecords into privacy-safe RawPackets.
+     * Sanitizes a list of PacketRecords into privacy-safe RawPackets using default Credential-Sanitized profile.
      */
     public static List<RawPacket> sanitizePackets(List<PacketRecord> records) {
+        return sanitizePackets(records, ExportProfile.CREDENTIAL_SANITIZED);
+    }
+
+    /**
+     * Sanitizes a list of PacketRecords into privacy-safe RawPackets according to specified ExportProfile.
+     */
+    public static List<RawPacket> sanitizePackets(List<PacketRecord> records, ExportProfile profile) {
         if (records == null) return List.of();
+        if (profile == ExportProfile.ANONYMIZED_HEADERS_ONLY) {
+            return sanitizeAnonymized(records);
+        }
         List<RawPacket> sanitized = new ArrayList<>(records.size());
         for (PacketRecord r : records) {
-            sanitized.add(sanitizeRecord(r));
+            if (profile == ExportProfile.HEADERS_ONLY) {
+                sanitized.add(sanitizeHeadersOnly(r));
+            } else {
+                sanitized.add(sanitizeRecord(r));
+            }
         }
         return sanitized;
+    }
+
+    /**
+     * Truncates transport payload to 0 bytes, preserving link, network, and transport headers with valid checksums.
+     */
+    public static RawPacket sanitizeHeadersOnly(PacketRecord record) {
+        if (record == null) return null;
+        byte[] originalRaw = record.getRawBytes();
+        int linkType = record.getLinkType();
+        int payloadOffset = record.getPayloadOffset();
+        int payloadLength = record.getPayloadLength();
+
+        if (payloadOffset > 0 && payloadLength > 0 && payloadOffset <= originalRaw.length) {
+            byte[] headersOnly = new byte[payloadOffset];
+            System.arraycopy(originalRaw, 0, headersOnly, 0, payloadOffset);
+            updateHeadersAndChecksums(headersOnly, linkType);
+            return new RawPacket(record.getTimestamp(), headersOnly, headersOnly.length, linkType);
+        }
+
+        return new RawPacket(record.getTimestamp(), originalRaw.clone(), originalRaw.length, linkType);
+    }
+
+    /**
+     * Strips payloads and consistently pseudonymizes IPv4 and MAC addresses across all exported packets.
+     */
+    public static List<RawPacket> sanitizeAnonymized(List<PacketRecord> records) {
+        if (records == null) return List.of();
+        List<RawPacket> list = new ArrayList<>(records.size());
+        AnonymizerContext ctx = new AnonymizerContext();
+
+        for (PacketRecord r : records) {
+            byte[] originalRaw = r.getRawBytes();
+            int linkType = r.getLinkType();
+            int payloadOffset = r.getPayloadOffset();
+            int payloadLength = r.getPayloadLength();
+
+            byte[] data;
+            if (payloadOffset > 0 && payloadLength > 0 && payloadOffset <= originalRaw.length) {
+                data = new byte[payloadOffset];
+                System.arraycopy(originalRaw, 0, data, 0, payloadOffset);
+            } else {
+                data = originalRaw.clone();
+            }
+
+            // 1. Pseudonymize Ethernet MACs if applicable
+            if (linkType == 1 && data.length >= 14) {
+                if (r.getDestMac() != null && !r.getDestMac().isBlank()) {
+                    byte[] pseudoDst = ctx.getPseudonymMac(r.getDestMac());
+                    System.arraycopy(pseudoDst, 0, data, 0, 6);
+                }
+                if (r.getSourceMac() != null && !r.getSourceMac().isBlank()) {
+                    byte[] pseudoSrc = ctx.getPseudonymMac(r.getSourceMac());
+                    System.arraycopy(pseudoSrc, 0, data, 6, 6);
+                }
+            }
+
+            // 2. Pseudonymize IPv4 addresses if applicable
+            int ipOffset = resolveIpOffset(data, linkType);
+            if (ipOffset >= 0 && data.length >= ipOffset + 20) {
+                int version = (data[ipOffset] >> 4) & 0x0F;
+                if (version == 4) {
+                    if (r.getSourceIp() != null && !r.getSourceIp().isBlank()) {
+                        byte[] pseudoSrcIp = ctx.getPseudonymIp(r.getSourceIp());
+                        System.arraycopy(pseudoSrcIp, 0, data, ipOffset + 12, 4);
+                    }
+                    if (r.getDestIp() != null && !r.getDestIp().isBlank()) {
+                        byte[] pseudoDstIp = ctx.getPseudonymIp(r.getDestIp());
+                        System.arraycopy(pseudoDstIp, 0, data, ipOffset + 16, 4);
+                    }
+                }
+            }
+
+            // 3. Recalculate checksums with pseudonymized addresses
+            updateHeadersAndChecksums(data, linkType);
+            list.add(new RawPacket(r.getTimestamp(), data, data.length, linkType));
+        }
+
+        return list;
+    }
+
+    private static final class AnonymizerContext {
+        private final Map<String, byte[]> ipMap = new HashMap<>();
+        private final Map<String, byte[]> macMap = new HashMap<>();
+        private int nextIpIndex = 1;
+        private int nextMacIndex = 1;
+
+        byte[] getPseudonymIp(String ipStr) {
+            return ipMap.computeIfAbsent(ipStr, k -> {
+                int idx = nextIpIndex++;
+                byte b3 = (byte) ((idx >> 8) & 0xFF);
+                byte b4 = (byte) (idx & 0xFF);
+                return new byte[] { 10, 0, b3, b4 };
+            });
+        }
+
+        byte[] getPseudonymMac(String macStr) {
+            return macMap.computeIfAbsent(macStr, k -> {
+                int idx = nextMacIndex++;
+                byte b5 = (byte) ((idx >> 8) & 0xFF);
+                byte b6 = (byte) (idx & 0xFF);
+                return new byte[] { 0x02, 0x00, 0x00, 0x00, b5, b6 };
+            });
+        }
     }
 
     /**

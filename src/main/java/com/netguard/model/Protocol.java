@@ -11,6 +11,7 @@ public enum Protocol {
     SMTP("SMTP", "Simple Mail Transfer Protocol"),
     POP3("POP3", "Post Office Protocol v3"),
     IMAP("IMAP", "Internet Message Access Protocol"),
+    SSH("SSH", "Secure Shell Protocol"),
     DNS("DNS", "Domain Name System"),
     ARP("ARP", "Address Resolution Protocol"),
     ICMP("ICMP", "Internet Control Message Protocol"),

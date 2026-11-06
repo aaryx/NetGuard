@@ -70,7 +70,7 @@ public class MainApp extends Application {
             scene.getStylesheets().add(getClass().getResource("dark-theme.css").toExternalForm());
         }
 
-        primaryStage.setTitle("NetGuard – Local Network Packet Sniffer & Security Analyzer");
+        primaryStage.setTitle("NetGuard 2.0 – Passive Network Investigation & Security Analyzer");
         primaryStage.setScene(scene);
         primaryStage.setOnCloseRequest(e -> shutdown());
         primaryStage.show();
