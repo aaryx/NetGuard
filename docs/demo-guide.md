@@ -1,6 +1,6 @@
-# NetGuard – 5-Minute Operator Demonstration Guide
+# NetGuard 2.0 – 5-Minute Operator Demonstration Guide
 
-This guide walks through an end-to-end, 5-minute defensive demonstration of NetGuard using only the pre-packaged synthetic network capture fixture.
+This guide walks through an end-to-end, 5-minute defensive investigation demonstration of NetGuard 2.0 using the pre-packaged synthetic network capture fixture.
 
 No administrator privileges, network access, or native capture drivers (Npcap/libpcap) are required.
 
@@ -8,16 +8,16 @@ No administrator privileges, network access, or native capture drivers (Npcap/li
 
 ## 1. Quick Launch (Standalone Demo Mode)
 
-Run NetGuard directly from the terminal with native packet capture disabled:
+Run NetGuard 2.0 directly from the terminal with native packet capture disabled:
 
 **PowerShell (Windows):**
 ```powershell
-java "-Dnetguard.disableNativeCapture=true" -jar target\netguard-1.0.0-all.jar --demo
+java "-Dnetguard.disableNativeCapture=true" -jar dist\netguard-2.0.0-all.jar --demo
 ```
 
 **Linux / macOS:**
 ```bash
-java -Dnetguard.disableNativeCapture=true -jar target/netguard-1.0.0-all.jar --demo
+java -Dnetguard.disableNativeCapture=true -jar dist/netguard-2.0.0-all.jar --demo
 ```
 
 **Alternative via Maven:**
@@ -27,119 +27,89 @@ mvn javafx:run -Djavafx.args="--demo"
 
 ### What Happens Behind the Scenes:
 - NetGuard detects the `--demo` flag upon startup.
-- Adapter discovery is bypassed, preventing native library loading errors.
+- Native adapter discovery is safely bypassed, eliminating driver loading errors on unprivileged hosts.
 - The interface selector displays `Demo Simulation (Virtual Adapter)`.
-- 47 pre-recorded synthetic packets are streamed through the complete parsing and heuristic detection pipeline at a human-readable pace (150ms per packet).
+- 47 pre-recorded synthetic packets stream through the parsing and heuristic detection pipeline at a human-readable pace (150ms per packet).
 
 ---
 
-## 2. Inspecting an HTTP Packet & Protocol Dissection (Minute 1)
+## 2. Inspecting Packets & Live Filter Presets (Minute 1)
 
 1. Select the **Packets** tab.
-2. Locate and click on **Packet #4**:
+2. Click the **Filter Presets & Suggestions...** dropdown in the filter bar:
+   - Select **Insecure Protocols (FTP, Telnet, HTTP)**: The filter bar automatically populates `proto in ["FTP", "TELNET", "HTTP"]` and filters the table.
+   - Select **High / Critical Alerts**: Filters to show packets associated with high-severity security detections.
+   - Select **DNS Queries & Responses**: Isolates DNS traffic.
+3. Test syntax validation:
+   - In `structuredFilterField`, type `ip.addr == 192.168.1.50 and tcp.port == 443`.
+   - Observe the green border indicating valid syntax.
+   - Change `and` to an incomplete expression to see the red border and descriptive tooltip.
+4. Select **Packet #4**:
    - **Source:** `192.168.1.50:49153`
    - **Destination:** `192.168.1.11:80`
    - **Protocol:** `HTTP`
-   - **Length:** `238 B`
-   - **Info:** `POST /login HTTP/1.1 [Content-Type: application/x-www-form-urlencoded]`
-3. Observe the bottom **Packet Details** tree view:
-   - Expand `Frame / Physical Layer`: Shows wire length and frame number.
-   - Expand `Ethernet II`: Source MAC `00:11:22:33:44:55`, Destination MAC `00:11:22:33:44:01`, EtherType `IPv4 (0x0800)`.
-   - Expand `Internet Protocol Version 4`: TTL `64`, Protocol `TCP (6)`, Source IP `192.168.1.50`, Destination IP `192.168.1.11`.
-   - Expand `Transmission Control Protocol`: Source Port `49153`, Destination Port `80`, Flags `PSH, ACK`.
-   - Expand `Hypertext Transfer Protocol`: Shows HTTP POST line, `Host: webapp.local`, and headers.
+   - **Direction:** `OUTGOING`
+   - In the **Hex / ASCII Inspector**, verify that password values are masked by default (`password=****************************`).
 
 ---
 
-## 3. Explaining Credential Exposure & Real-Time Masking (Minute 2)
+## 3. Investigating Security Incidents & Timeline (Minute 2)
 
-1. Notice the bottom-right **Hex / ASCII Inspector** while Packet #4 is selected.
-2. The ASCII column displays the HTTP body payload:
-   ```text
-   username=alice&password=SyntheticDummyPassword123&login=1
-   ```
-3. Locate the **"Mask Sensitive Values"** checkbox in the top toolbar:
-   - When **checked (default)**: Credential fields are masked (`password=****************************`).
-   - When **unchecked**: Operators with audit permission can view raw ASCII characters to confirm the finding.
-4. Switch to the **Alerts** tab:
-   - Look for the **CRITICAL** alert titled:
-     `Cleartext Credential Exposure: HTTP Form [username, password]`
-   - **Affected Hosts:** `192.168.1.50 -> 192.168.1.11:80`
-   - **Description:** Explains that an unencrypted HTTP POST transmitted plain authentication credentials across the local subnet.
-   - **Defensive Mitigation:** Migrate web services to HTTPS (TLS 1.2+ / RFC 8446 TLS 1.3) with HSTS headers.
+1. Click the **Alerts** tab.
+2. Note the **View** selector at the top (`Incidents (Grouped)` vs `All Alerts (Flat)`):
+   - In **Incidents (Grouped)** mode, alerts are automatically clustered into cohesive security incident groups.
+3. Select the incident titled:
+   `Cleartext Credential Exposure: HTTP Form [username, password]`
+4. Inspect the bottom **Incident Investigation & Timeline** pane:
+   - Notice the documented grouping key: `DET-CLEARTEXT-CRED:192.168.1.50`.
+   - The timeline shows the chronological occurrence with timestamp, frame number, severity, and event description.
+   - Double-click the timeline event: NetGuard automatically jumps directly to Packet #4 in the main Packet Table!
+5. Test Incident Triage:
+   - Click **Acknowledge** or **Mark Reviewed**: The incident badge updates in real time, and all member alerts are updated and saved to SQLite.
 
 ---
 
-## 4. Identifying Weak & Deprecated TLS Versions (Minute 3)
+## 4. Passive DNS Activity & Latency Analysis (Minute 3)
 
-1. In the **Packets** tab, click on **Packet #6**:
-   - **Source:** `192.168.1.50:49155`
-   - **Destination:** `192.168.1.30:443`
-   - **Protocol:** `TLS`
-   - **Info:** `TLS ClientHello (legacy_version=TLS 1.0, SNI=legacy-service.local)`
-2. Switch to the **Alerts** tab and filter the severity dropdown to **HIGH**:
-   - Look for: `Weak TLS Version Offered: TLS 1.0 (0x0301)`
-   - **Heuristic Explanation:** TLS 1.0 was formally deprecated by the IETF in RFC 8996 due to vulnerabilities in CBC ciphers and legacy MAC algorithms.
-   - **Defensive Mitigation:** Reconfigure the TLS client and server configurations to mandate TLS 1.2 or TLS 1.3 cipher suites.
-
----
-
-## 5. Security Dashboard & TCP Stream Following (Minute 4)
-
-### 5.1 Security Dashboard
-1. Click the **Dashboard** tab.
-2. Review the defensive aggregation cards:
-   - **Total Packets:** 47
-   - **Data Volume:** ~4.2 KB
-   - **Heuristic Alerts:** 7 distinct security alerts
-   - **Application & UI Drops:** 0 (indicates processing headroom)
-3. Examine the visualizations:
-   - **Protocol Distribution Pie Chart:** Highlights proportions of TCP, HTTP, DNS, FTP, ARP, and TLS.
-   - **Throughput / Packet Rate Timeline:** Graph showing the ingestion burst rate.
-   - **Top 10 IP Talkers Bar Chart:** Identifies high-volume endpoints (`192.168.1.50`, `192.168.1.99`, `192.168.1.88`).
-
-### 5.2 Follow TCP Stream
-1. Return to the **Packets** tab.
-2. Right-click on **Packet #4** (or select it and click **Follow Stream** in the menu/toolbar).
-3. The **TCP Stream Reassembler** window opens:
-   - Displays the ordered, bidirectional dialogue between `192.168.1.50` and `192.168.1.11:80`.
-   - Directions are color-coded (Client turn in Cyan, Server reply in Amber).
-   - Sensitive password values in the stream view are masked by default (`[REDACTED_SECRET]`).
+1. Click the **DNS Activity** tab.
+2. Review the transaction table:
+   - **Query Name:** `login.example.com`
+   - **Type:** `A`
+   - **RCODE:** `NOERROR` (green badge)
+   - **Latency:** `42 ms`
+   - **Resolved Answers:** Shows resolved IPv4, IPv6 (AAAA), CNAME, and TXT records.
+3. Notice negative responses:
+   - Look for queries returning `NXDOMAIN` (red badge) or unanswered queries with status `UNANSWERED` (amber badge).
+4. Double-click any DNS row: NetGuard jumps to the packet table filtered by `dns.query contains "<domain>"`.
 
 ---
 
-## 6. Exporting Sanitized Deliverables (Minute 5)
+## 5. Connections, Host Profiles & Directionality (Minute 4)
 
-NetGuard provides one-click exports designed for privacy-preserving handover:
-
-1. **Export Sanitized PCAP:**
-   - Click **Export PCAP** in the toolbar.
-   - NetGuard executes `ExportSanitizer` on a memory copy of the packets.
-   - Detected authentication tokens, form secrets, and cleartext passwords are substituted with redaction bytes (`****`).
-   - IPv4 header checksums and TCP/UDP pseudo-header checksums are mathematically recomputed (RFC 1071).
-   - The resulting PCAP can be safely shared with external analysts or attached to trouble tickets without leaking passwords.
-
-2. **Export Executive Audit Report:**
-   - Click **Export Report** in the toolbar and select **HTML Report** or **PDF Report**.
-   - **HTML Report:** Produces a responsive, self-contained offline security audit document.
-   - **PDF Report:** Generates a paginated executive audit document using Apache PDFBox containing executive summary metrics, protocol breakdowns, and heuristic findings catalog.
-   - Both reports strictly suppress raw passwords and display only redacted indicators.
+1. Click the **Connections** tab:
+   - Review bidirectional conversations between endpoints.
+   - Note the directional packet ($A \to B$ / $B \to A$) and byte counters.
+   - Right-click any TCP flow and select **Follow TCP Stream** to view the reconstructed conversational payload in ASCII or Hex.
+2. Click the **Hosts** tab:
+   - Observe host profiles with address scopes (`PRIVATE`, `LOOPBACK`, `PUBLIC`).
+   - Hosts marked as monitored computer display dedicated indicators.
+   - Double-clicking any host row immediately filters the packet table by `ip.addr == <hostIP>`.
+3. Click the **Dashboard** tab:
+   - Review protocol distribution, packet throughput timeline, and top IP talkers.
 
 ---
 
-## 7. Passive Monitoring Scope & Network Visibility Disclosure
+## 6. Privacy-Safe PCAP Export & Manifest Verification (Minute 5)
 
-Conclude the demonstration by reviewing the operational constraints of passive monitoring:
-
-> [!NOTE]
-> **Switched Ethernet Constraints:**
-> - In standard switched Ethernet environments, a computer's network interface card only receives unicast frames addressed to its own MAC address, broadcast frames, and subscribed multicast groups.
-> - Setting an interface to "promiscuous mode" does **not** allow an operator to capture third-party traffic routed across other switch ports.
-> - To monitor subnet-wide traffic defensively, operators must:
->   1. Configure a **SPAN / Mirror port** on managed switches.
->   2. Deploy a physical hardware **network TAP**.
->   3. Run NetGuard directly on the gateway router or host under audit.
-
-> [!IMPORTANT]
-> **TLS Opacity:**
-> NetGuard does not intercept TLS certificates, perform SSL stripping, or decrypt encrypted payloads. Transport-layer analysis on HTTPS/TLS is confined to outer packet metadata, ClientHello/ServerHello negotiations, SNI domains, and negotiated cipher suites.
+1. Click the **Export PCAP** button on the top toolbar.
+2. Select the **Anonymized Headers-Only** profile:
+   - NetGuard truncates application payloads to 0 bytes.
+   - Pseudonymizes IPv4 addresses to RFC 1918 `10.0.0.0/16`.
+   - Pseudonymizes IPv6 addresses to RFC 4193 ULA `fd00::/16`.
+   - Pseudonymizes MAC addresses to `02:00:00:00:xx:yy`.
+   - Rewrites ARP protocol addresses inside ARP packets.
+   - Recalculates valid IPv4, TCP, and UDP checksums.
+3. Save the PCAP file as `netguard-demo-export.pcap`.
+4. Open the generated companion file `netguard-demo-export.pcap.manifest.json`:
+   - Verify the SHA-256 cryptographic hash of the PCAP.
+   - Review the recorded transformation rules and zero skipped frames.

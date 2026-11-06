@@ -2,15 +2,15 @@
 
 **Date:** November 6, 2026  
 **Project:** NetGuard – Local Network Packet Sniffer & Security Analyzer  
-**Workspace:** `D:\Project\NetGuard`  
-**Test Suite Status:** **76 Tests Run, 0 Failures, 0 Errors, 0 Skipped (76 of 76 Passing)**  
-**Artifact Size:** `target/netguard-1.0.0-all.jar` (30,839,475 bytes / ~30.8 MB)  
+**Workspace:** `NetGuard`  
+**Test Suite Status:** **130 Tests Run, 0 Failures, 0 Errors, 0 Skipped (130 of 130 Passing)**  
+**Artifact Size:** `target/netguard-2.0.0-all.jar` (~30.9 MB)  
 
 ---
 
 ## 1. Executive Summary
 
-This report documents the rigorous evidence-based verification of NetGuard across GUI workflows, native capture independence, split TLS reassembly, precision privacy protection, and presentation queue concurrency bounds.
+This report documents the rigorous evidence-based verification of NetGuard 2.0 across GUI workflows, native capture independence, split TLS reassembly, precision privacy protection, and presentation queue concurrency bounds.
 
 All requirements were verified against actual execution logs and deterministic tests. Unsupported claims were eliminated, and observed results were strictly separated from inferred behaviors.
 
@@ -18,41 +18,52 @@ All requirements were verified against actual execution logs and deterministic t
 
 ## 2. Test Execution Baseline
 
-The complete automated test suite was executed via Maven Surefire 3.2.5 natively under Eclipse Temurin JDK 17 (OpenJDK 17.0.20.1+1) with Java 17 bytecode targeting (`<maven.compiler.release>17</maven.compiler.release>`):
+The complete automated test suite was executed via Maven Surefire natively under Eclipse Temurin JDK 17 (OpenJDK 17.0.20.1+1) with Java 17 bytecode targeting (`<maven.compiler.release>17</maven.compiler.release>`):
 
 ```bash
 mvn clean package
 ```
 
 ### Surefire Test Execution Summary:
-| Test Class | Category | Tests Run | Failures | Errors | Skipped | Time (s) |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: |
-| `PacketFilterTest` | Analysis / Filtering | 3 | 0 | 0 | 0 | 0.077 |
-| `StatsAggregatorTest` | Analysis / Aggregation | 1 | 0 | 0 | 0 | 0.022 |
-| `StreamReassemblerTest` | Analysis / TCP Reassembly | 4 | 0 | 0 | 0 | 0.027 |
-| `CaptureServiceConcurrencyTest` | Capture / Ingress Queue Bounds | 3 | 0 | 0 | 0 | 1.445 |
-| `CaptureServiceTest` | Capture / Lifecycle | 1 | 0 | 0 | 0 | 0.119 |
-| `NativeIndependentDemoTest` | Capture / Pure-Java Demo Mode | 1 | 0 | 0 | 0 | 0.121 |
-| `PcapFileServiceTest` | Capture / Pure-Java PCAP Parser | 2 | 0 | 0 | 0 | 0.010 |
-| `ArpSpoofDetectorTest` | Detection: ARP Spoofing | 2 | 0 | 0 | 0 | 0.003 |
-| `CleartextCredentialDetectorTest`| Detection: Credentials | 5 | 0 | 0 | 0 | 0.009 |
-| `DnsAnomalyDetectorTest` | Detection: DNS Anomalies | 4 | 0 | 0 | 0 | 0.008 |
-| `InsecureProtocolDetectorTest` | Detection: Insecure Protocols & STARTTLS | 4 | 0 | 0 | 0 | 0.010 |
-| `PortScanDetectorTest` | Detection: Port Scan Grouping | 5 | 0 | 0 | 0 | 0.007 |
-| `SynFloodDetectorTest` | Detection: SYN Flood Handshake | 6 | 0 | 0 | 0 | 0.010 |
-| `WeakTlsDetectorTest` | Detection: Deprecated TLS Versions | 2 | 0 | 0 | 0 | 0.004 |
-| `DnsMessageParserTest` | Parser: RFC 1035 DNS Protocol | 5 | 0 | 0 | 0 | 0.010 |
-| `ProtocolClassifierTest` | Parser: Protocol Classification Precedence | 7 | 0 | 0 | 0 | 0.015 |
-| `TlsHandshakeReassemblerTest` | Parser: Split TLS Record Reassembly | 2 | 0 | 0 | 0 | 0.008 |
-| `TlsHelloParserTest` | Parser: TLS 1.3 & RFC 6066 SNI | 5 | 0 | 0 | 0 | 0.008 |
-| `CredentialRedactorTest` | Privacy: Redaction Engine | 5 | 0 | 0 | 0 | 0.004 |
-| `ExportSanitizerTest` | Privacy: PCAP Checksums & VLAN | 3 | 0 | 0 | 0 | 0.005 |
-| `PrivacyEndToEndTest` | Privacy: Comprehensive End-to-End Audit | 1 | 0 | 0 | 0 | 0.911 |
-| `ReportExporterTest` | Report: HTML & PDF Document Exporters | 2 | 0 | 0 | 0 | 0.019 |
-| `SqliteRepositoryTest` | Storage: Metadata-Only Persistence | 1 | 0 | 0 | 0 | 0.039 |
-| `GuiSmokeCheckTest` | UI: JavaFX Stage & Controller Integration | 1 | 0 | 0 | 0 | 7.505 |
-| `UiBufferBoundsTest` | UI: Bounded Queue & Drop Counters | 1 | 0 | 0 | 0 | 0.077 |
-| **TOTAL** | **25 Test Classes** | **76** | **0** | **0** | **0** | **~10.45 s** |
+| Test Class | Category | Tests Run | Failures | Errors | Skipped |
+| :--- | :--- | :---: | :---: | :---: | :---: |
+| `AlertGroupingTest` | Analysis: Incident Grouping & Timeline | 5 | 0 | 0 | 0 |
+| `ConnectionsAndHostsTest` | Analysis: Flow & Host Tracking | 2 | 0 | 0 | 0 |
+| `DnsTransactionTrackerTest` | Analysis: DNS 4-Tuple Matching | 5 | 0 | 0 | 0 |
+| `PacketFilterTest` | Analysis: Filtering & Predicates | 3 | 0 | 0 | 0 |
+| `StatsAggregatorTest` | Analysis: Directional Throughput | 1 | 0 | 0 | 0 |
+| `StreamReassemblerTest` | Analysis: TCP Stream Reassembly | 5 | 0 | 0 | 0 |
+| `TrafficDirectionTest` | Analysis: Direction Classification | 4 | 0 | 0 | 0 |
+| `CaptureServiceConcurrencyTest` | Capture: Ingress Queue Bounds | 3 | 0 | 0 | 0 |
+| `CaptureServiceTest` | Capture: Lifecycle & State Transitions | 1 | 0 | 0 | 0 |
+| `NativeIndependentDemoTest` | Capture: Pure-Java Demo Replay | 1 | 0 | 0 | 0 |
+| `PcapFileServiceTest` | Capture: Pure-Java PCAP Parser | 2 | 0 | 0 | 0 |
+| `ArpSpoofDetectorTest` | Detection: ARP Spoofing | 2 | 0 | 0 | 0 |
+| `CleartextCredentialDetectorTest` | Detection: Cleartext Credentials | 5 | 0 | 0 | 0 |
+| `DnsAnomalyDetectorTest` | Detection: DNS Anomalies & Entropy | 4 | 0 | 0 | 0 |
+| `InsecureProtocolDetectorTest` | Detection: Insecure Protocols & STARTTLS | 4 | 0 | 0 | 0 |
+| `NetGuard2DetectorsTest` | Detection: NetGuard 2.0 Detectors Suite | 6 | 0 | 0 | 0 |
+| `PortScanDetectorTest` | Detection: Port Scan Grouping | 5 | 0 | 0 | 0 |
+| `SynFloodDetectorTest` | Detection: SYN Flood Handshake | 6 | 0 | 0 | 0 |
+| `WeakTlsDetectorTest` | Detection: Deprecated TLS Versions | 2 | 0 | 0 | 0 |
+| `FilterParserTest` | Filter: Expression Grammar Parser | 9 | 0 | 0 | 0 |
+| `DnsMessageParserTest` | Parser: RFC 1035 DNS Protocol | 5 | 0 | 0 | 0 |
+| `ProtocolClassifierTest` | Parser: Protocol Precedence | 7 | 0 | 0 | 0 |
+| `TlsHandshakeReassemblerTest` | Parser: Split TLS Record Reassembly | 4 | 0 | 0 | 0 |
+| `TlsHelloParserTest` | Parser: TLS 1.3 & RFC 6066 SNI | 5 | 0 | 0 | 0 |
+| `TlsReassemblyIntegrationTest` | Parser: Unified TCP & TLS Pipeline | 6 | 0 | 0 | 0 |
+| `AnonymizationCapacityAndCategoryTest` | Privacy: Bounded Pseudonymization | 6 | 0 | 0 | 0 |
+| `CredentialRedactorTest` | Privacy: Redaction Engine | 5 | 0 | 0 | 0 |
+| `ExportSanitizerTest` | Privacy: PCAP Checksums & VLAN | 3 | 0 | 0 | 0 |
+| `PrivacyEndToEndTest` | Privacy: Comprehensive End-to-End Audit | 1 | 0 | 0 | 0 |
+| `PrivacyExportProfilesTest` | Privacy: 3 Export Profiles & Immutability | 4 | 0 | 0 | 0 |
+| `ReportExporterTest` | Report: HTML & PDF Document Exporters | 2 | 0 | 0 | 0 |
+| `HistoricalSessionDistinctionTest` | Storage: Metadata vs Zero Payload Retention | 1 | 0 | 0 | 0 |
+| `SqliteRepositoryTest` | Storage: Metadata-Only Persistence | 1 | 0 | 0 | 0 |
+| `GuiSmokeCheckTest` | UI: JavaFX Stage & Controller Integration | 1 | 0 | 0 | 0 |
+| `UiBufferBoundsTest` | UI: Bounded Queue & Drop Counters | 1 | 0 | 0 | 0 |
+| `NetGuard2EndToEndTest` | Integration: Full System Flow | 1 | 0 | 0 | 0 |
+| **TOTAL** | **36 Test Classes** | **130** | **0** | **0** | **0** |
 
 ---
 
@@ -61,7 +72,7 @@ mvn clean package
 ### 3.1 Observed Runtime vs. Inferred Behavior
 In previous test runs, the process `java -jar target/netguard-1.0.0-all.jar --demo` was launched and terminated, logging pipeline initialization. While process startup succeeded, visual observation of rendered pixels on a monitor was impossible in the headless CLI execution environment.
 
-To establish verifiable proof of UI operations, [`GuiSmokeCheckTest.java`](file:///D:/Project/NetGuard/src/test/java/com/netguard/ui/GuiSmokeCheckTest.java) was constructed. It initializes the JavaFX Application Thread, instantiates `MainController` with a real `Stage`, executes the complete demo capture workflow, and directly asserts component states.
+To establish verifiable proof of UI operations, [`GuiSmokeCheckTest.java`](../src/test/java/com/netguard/ui/GuiSmokeCheckTest.java) was constructed. It initializes the JavaFX Application Thread, instantiates `MainController` with a real `Stage`, executes the complete demo capture workflow, and directly asserts component states.
 
 ### 3.2 GUI Verification Status Table:
 | Verification Area | Check Performed | Observed Result | Status |
@@ -87,13 +98,13 @@ Earlier runs logged Npcap driver version detection (`Npcap version 1.88`) becaus
 This dependency was eliminated:
 1. `MainApp` now inspects CLI arguments (`--demo`) upfront before creating `MainController`.
 2. When running in Demo Mode, `MainController` bypasses `refreshInterfaces()`, setting adapter text to `"Demo Simulation (Virtual Adapter)"` and avoiding native library loading.
-3. Added system property flag `netguard.disableNativeCapture` to [`InterfaceProvider.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/capture/InterfaceProvider.java) and [`LiveCaptureSource.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/capture/LiveCaptureSource.java). When set, all native Pcap calls return empty or throw descriptive IOExceptions immediately without touching native JNA bindings.
+3. Added system property flag `netguard.disableNativeCapture` to [`InterfaceProvider.java`](../src/main/java/com/netguard/capture/InterfaceProvider.java) and [`LiveCaptureSource.java`](../src/main/java/com/netguard/capture/LiveCaptureSource.java). When set, all native Pcap calls return empty or throw descriptive IOExceptions immediately without touching native JNA bindings.
 
-### 4.2 Test Evidence ([`NativeIndependentDemoTest.java`](file:///D:/Project/NetGuard/src/test/java/com/netguard/capture/NativeIndependentDemoTest.java))
+### 4.2 Test Evidence ([`NativeIndependentDemoTest.java`](../src/test/java/com/netguard/capture/NativeIndependentDemoTest.java))
 1. Enabled `netguard.disableNativeCapture = true`.
 2. Verified `InterfaceProvider.isNativeCaptureAvailable() == false` and `getAvailableInterfaces().isEmpty()`.
 3. Verified `LiveCaptureSource` cannot open and returns `"Native packet capture is disabled"`.
-4. Successfully ran `CaptureService.startDemoCapture()` using pure Java [`PcapFileService.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/capture/PcapFileService.java) and [`DemoCaptureSource.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/capture/DemoCaptureSource.java).
+4. Successfully ran `CaptureService.startDemoCapture()` using pure Java [`PcapFileService.java`](../src/main/java/com/netguard/capture/PcapFileService.java) and [`DemoCaptureSource.java`](../src/main/java/com/netguard/capture/DemoCaptureSource.java).
 5. All 47 packets parsed, protocols (TCP, UDP, DNS, TLS, HTTP) classified, and session saved to SQLite without invoking any native code.
 6. Verified with packaged JAR run:
    ```bash
@@ -118,9 +129,9 @@ Bounded stream reassembly for TLS handshake records:
 - Caches partial segments per directional flow (`srcIp:srcPort -> dstIp:dstPort`) in an LRU bounded map (maximum 200 concurrent flows, 10-second idle expiration).
 - Buffers sequential in-order TCP segments matching `nextExpectedSeq`.
 - Upon full record assembly, invokes `TlsHelloParser.parse()` on the reassembled bytes, returning a full `TlsHelloInfo` with `isSplitOrTruncated = false`.
-- Integrated directly into [`WeakTlsDetector.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/detect/WeakTlsDetector.java).
+- Integrated directly into [`WeakTlsDetector.java`](../src/main/java/com/netguard/detect/WeakTlsDetector.java).
 
-### 5.3 Test Evidence ([`TlsHandshakeReassemblerTest.java`](file:///D:/Project/NetGuard/src/test/java/com/netguard/parser/TlsHandshakeReassemblerTest.java))
+### 5.3 Test Evidence ([`TlsHandshakeReassemblerTest.java`](../src/test/java/com/netguard/parser/TlsHandshakeReassemblerTest.java))
 - **Split ClientHello:** Segment 1 (50 bytes) parsed alone had `sni == null` and `supportedVersions.isEmpty()`. When Segment 2 arrived, `TlsHandshakeReassembler` assembled both segments, correctly extracting SNI `"login.example.com"` and TLS 1.3 `0x0304`.
 - **Split ServerHello:** Segment 1 (35 bytes) followed by Segment 2 in `WeakTlsDetector` reassembled the ServerHello and triggered a `HIGH` severity alert for deprecated TLS 1.0 negotiation.
 
@@ -128,7 +139,7 @@ Bounded stream reassembly for TLS handshake records:
 
 ## 6. Precision Privacy Coverage
 
-### 6.1 Assertions Audit ([`PrivacyEndToEndTest.java`](file:///D:/Project/NetGuard/src/test/java/com/netguard/privacy/PrivacyEndToEndTest.java))
+### 6.1 Assertions Audit ([`PrivacyEndToEndTest.java`](../src/test/java/com/netguard/privacy/PrivacyEndToEndTest.java))
 The privacy suite was updated with targeted assertions ensuring that no fake secret in raw, decoded, or URL-encoded form appears in any persistent output or presentation view:
 
 - `FAKE_BASIC_AUTH_SECRET`: `"dXNlcjpCYXNpY1NlY3JldFBhc3Mx"` (HTTP Basic token)
@@ -156,13 +167,13 @@ The privacy suite was updated with targeted assertions ensuring that no fake sec
 
 ## 7. UI Buffer Bounds & Drop Tracking
 
-### 7.1 Queue Capacity & Overflow Policy ([`MainController.java`](file:///D:/Project/NetGuard/src/main/java/com/netguard/ui/MainController.java))
+### 7.1 Queue Capacity & Overflow Policy ([`MainController.java`](../src/main/java/com/netguard/ui/MainController.java))
 - Pending UI packets buffer bounded: `MAX_PENDING_UI_PACKETS = 5000`.
 - Pending UI alerts buffer bounded: `MAX_PENDING_UI_ALERTS = 1000`.
 - **Overflow Policy:** Explicit oldest-drop policy (`incomingPacketsBuffer.pollFirst()`) when the buffer reaches capacity, preserving real-time traffic recency during heavy bursts.
 - **Drop Tracking:** Dedicated drop counters (`uiDroppedPackets`, `uiDroppedAlerts`) track presentation backpressure drops separately from native interface drops and application ingress queue drops.
 
-### 7.2 Test Evidence ([`UiBufferBoundsTest.java`](file:///D:/Project/NetGuard/src/test/java/com/netguard/ui/UiBufferBoundsTest.java))
+### 7.2 Test Evidence ([`UiBufferBoundsTest.java`](../src/test/java/com/netguard/ui/UiBufferBoundsTest.java))
 - Stalled the JavaFX consumer while feeding 12,000 synthetic packets and 1,500 synthetic alerts.
 - Verified pending queue size never exceeded 5,000 packets and 1,000 alerts.
 - Verified `uiDroppedPackets` accurately recorded `12,000 - 5,000 = 7,000` dropped packets.

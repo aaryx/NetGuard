@@ -1,129 +1,119 @@
 # NetGuard 2.0 – Advanced Passive Network Investigation Guide
 
-NetGuard 2.0 enhances passive network inspection into an enterprise-grade investigation workbench for defenders, security educators, and network engineers. NetGuard operates under strict passive guarantees: it never injects packets, modifies frames, performs active port scanning, generates ARP requests, or attempts TLS interception.
+NetGuard 2.0 is an enterprise-grade passive network investigation workbench for defenders, security educators, and network engineers. NetGuard operates under strict passive defensive guarantees: it never injects packets, modifies frames, performs active port scanning, generates ARP requests, or attempts TLS interception.
 
 ---
 
-## 1. Structured Display Filter & Grammar
+## 1. Local Traffic Direction & Host Ownership
 
-NetGuard 2.0 features an in-memory, recursive-descent display filter engine that operates on live captured packets without requiring re-capture.
+NetGuard 2.0 decouples **network address scope** from **monitored host ownership**:
 
-### Grammar & Operator Precedence
+### 1.1 Address Scope Classification (`AddressScope`)
+Every observed IP address is classified into an architectural scope:
+- `LOOPBACK`: IPv4 `127.0.0.0/8` and IPv6 `::1`.
+- `LINK_LOCAL`: IPv4 `169.254.0.0/16` and IPv6 `fe80::/10`.
+- `PRIVATE`: RFC 1918 IPv4 private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and RFC 4193 IPv6 Unique Local Addresses (ULA `fc00::/7`).
+- `PUBLIC`: Globally routable Internet unicast addresses.
 
-```text
-OrExpr      := AndExpr ( 'or' AndExpr )*
-AndExpr     := NotExpr ( 'and' NotExpr )*
-NotExpr     := 'not' NotExpr | Primary
-Primary     := '(' OrExpr ')' | Comparison | FieldPresent
-Comparison  := Field Operator Literal
-Operator    := '==' | '!=' | '<=' | '>=' | '<' | '>' | 'contains'
+### 1.2 Host Ownership (`LocalAddressConfig`)
+Addresses belonging to the monitored host computer are tracked dynamically:
+- In **Live Capture**, local IPv4/IPv6 addresses and hardware MACs are automatically populated from the selected network adapter.
+- In **Import PCAP** and **Demo Mode**, monitored host IPs and MACs can be configured or derived from initial local traffic.
+
+### 1.3 Traffic Direction Classification (`TrafficDirection`)
+Each packet is stamped with its direction relative to the monitored computer:
+- `INCOMING`: Source is remote/external; Destination is a monitored host address.
+- `OUTGOING`: Source is a monitored host address; Destination is remote/external.
+- `LOCAL_TO_LOCAL`: Both Source and Destination belong to monitored or local subnet hosts.
+- `TRANSIT_OR_UNKNOWN`: Captured traffic between third-party endpoints or non-local hosts.
+
+Directional packet and byte counters are tracked in real time, exposed on the Dashboard, included in session reports, and queryable in display filters using `direction == "OUTGOING"` or `direction == "INCOMING"`.
+
+---
+
+## 2. Unified TCP & TLS Stream Reassembly
+
+NetGuard 2.0 unifies TCP stream following and passive TLS inspection over a sequence-based stream reassembler:
+
+```mermaid
+flowchart LR
+    A["Raw Ingress TCP Packets"] --> B["TlsHandshakeReassembler"]
+    B --> C["StreamReassembler (Seq-Based)"]
+    C --> D["Out-of-Order Segment Buffer"]
+    C --> E["Duplicate / Overlap Trimmer"]
+    C --> F["32-Bit Sequence Wraparound Handler"]
+    F --> G["Follow Stream View (Ascii / Hex)"]
+    F --> H["RFC 5246 Multi-Record TLS Parser"]
+    H --> I["Weak TLS Detector (SSLv2, SSLv3, TLS 1.0, TLS 1.1)"]
 ```
 
-Operator evaluation order follows standard Boolean precedence:
-1. `( ... )` Parentheses / Grouping
-2. `not` Logical Inversion
-3. `and` Conjunction
-4. `or` Disjunction
-
-### Registered Filter Fields
-
-| Field Name | Type | Allowed Operators | Description | Example |
-| :--- | :--- | :--- | :--- | :--- |
-| `ip.src` | IP | `==`, `!=`, `contains` | Source IPv4/IPv6 address | `ip.src == 192.168.1.50` |
-| `ip.dst` | IP | `==`, `!=`, `contains` | Destination IPv4/IPv6 address | `ip.dst == 10.0.0.1` |
-| `ip.addr` | IP | `==`, `!=`, `contains` | Matches either source or dest IP | `ip.addr == 8.8.8.8` |
-| `tcp.port` | Port | `==`, `!=`, `<`, `<=`, `>`, `>=` | Matches TCP source or dest port | `tcp.port == 443` |
-| `tcp.srcport` | Port | `==`, `!=`, `<`, `<=`, `>`, `>=` | TCP source port | `tcp.srcport > 1024` |
-| `tcp.dstport` | Port | `==`, `!=`, `<`, `<=`, `>`, `>=` | TCP destination port | `tcp.dstport == 80` |
-| `udp.port` | Port | `==`, `!=`, `<`, `<=`, `>`, `>=` | Matches UDP source or dest port | `udp.port == 53` |
-| `port` | Port | `==`, `!=`, `<`, `<=`, `>`, `>=` | Any TCP or UDP port | `port == 21` |
-| `protocol` | Proto | `==`, `!=` | Application or transport protocol | `protocol == TLS` |
-| `frame.len` | Int | `==`, `!=`, `<`, `<=`, `>`, `>=` | Wire packet length in bytes | `frame.len >= 1400` |
-| `payload.len` | Int | `==`, `!=`, `<`, `<=`, `>`, `>=` | Transport payload length | `payload.len > 0` |
-| `tcp.flags.syn` | Bool | `==`, `!=` | TCP SYN flag (true/false, 1/0) | `tcp.flags.syn == 1` |
-| `tcp.flags.ack` | Bool | `==`, `!=` | TCP ACK flag (true/false, 1/0) | `tcp.flags.ack == true` |
-| `tcp.flags.fin` | Bool | `==`, `!=` | TCP FIN flag (true/false, 1/0) | `tcp.flags.fin == 1` |
-| `tcp.flags.rst` | Bool | `==`, `!=` | TCP RST flag (true/false, 1/0) | `tcp.flags.rst == 1` |
-| `alert.severity` | Sev | `==`, `!=`, `<`, `<=`, `>`, `>=` | Alert severity (INFO..CRITICAL) | `alert.severity >= HIGH` |
-| `bookmarked` | Bool | `==`, `!=` | Packet analyst bookmark flag | `bookmarked == true` |
-| `dns.query` | String | `contains`, `==`, `!=` | DNS query domain name | `dns.query contains "example.com"` |
-| `text` | String | `contains`, `==`, `!=` | Free text matching | `text contains "Authorization"` |
-
-### UI Live Validation & Shortcuts
-- **Live Visual Validation**: Typing in the display filter field validates syntax on every keystroke. Valid syntax shows a subtle green border; invalid syntax highlights in red with a hover tooltip describing the parser error and exact token offset.
-- **`Ctrl+F`**: Focuses and selects the display filter bar.
-- **`Ctrl+P`**: Pauses / Resumes presentation table rendering without dropping capture packets.
-- **`Ctrl+B`**: Toggles bookmark on the currently selected packet.
-- **`Ctrl+M`**: Toggles live credential masking in the hex/ASCII dump.
+### Architectural Capabilities:
+1. **Out-of-Order Buffering**: Continuation segments that arrive ahead of the initial TLS handshake segment are buffered until missing frames arrive.
+2. **Overlap & Retransmission Trimming**: Duplicate sequence ranges and partial sequence overlaps are trimmed using standard 32-bit arithmetic `StreamReassembler.compareSeq()`.
+3. **Multi-Record Assembly**: Reassembles Client Hello messages that span multiple TLS records (RFC 5246) or multiple TCP continuation packets.
+4. **Multiple Messages per Record**: Safely iterates records that contain multiple handshake messages.
+5. **Defensive Memory Clamping**: Handshake lengths are clamped to 64 KB; oversized or malformed length fields are gracefully rejected without exceptions.
+6. **Direct Detector Integration**: Reassembled TLS Client Hello metadata is fed directly into `WeakTlsDetector` to flag deprecated SSL 2.0, SSL 3.0, TLS 1.0, and TLS 1.1 handshakes.
 
 ---
 
-## 2. Connections & Host Profiling
+## 3. Passive DNS Transaction Tracking
 
-NetGuard 2.0 automatically groups observed packets into bidirectional conversations and tracks host profiles.
+The **DNS Activity** tab correlates passive DNS request and response transactions:
 
-### Bidirectional Flow Tracking (`Connections` Tab)
-- Flows are identified by canonical endpoint pairs `(min(ipA:portA, ipB:portB), max(ipA:portA, ipB:portB), protocol)`.
-- Directional packet and byte counters track volume in both directions ($A \to B$ and $B \to A$).
-- State tracking monitors connection lifecycle: `SYN_SENT` $\to$ `SYN_ACK` $\to$ `ESTABLISHED` $\to$ `CLOSED` / `RESET`.
-- Double-clicking any connection flow automatically generates a scoped display filter on the `Packets` tab.
-- Right-clicking allows opening the **Follow TCP Stream** dialog directly.
-
-### Host Profiling & Scope Detection (`Hosts` Tab)
-- Tracks observed IPs, MAC addresses, observed DNS names, and distinct contacted destination ports.
-- **Local vs Remote Classification**: Detects RFC 1918 private subnets (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), loopback (`127.0.0.0/8`), and link-local (`169.254.0.0/16`).
-- Computes aggregated local transmission volume versus remote internet egress volume in real-time.
-
----
-
-## 3. Passive DNS & Traffic Quality Analysis
-
-### DNS Transaction Tracker (`DNS Activity` Tab)
-- Passively matches DNS queries and responses by Transaction ID and client/server endpoints.
-- Measures resolution round-trip latency in milliseconds.
-- Parses answer resource records (IPv4 A records, CNAME aliases) and associates them with host profiles.
-- Highlights status codes: `NOERROR` (green), `NXDOMAIN` (red), and `SERVFAIL` (red).
-
-### Explainable Quality & Threat Detectors
-1. **`DNS_FAILURE_BURST` (`DnsFailureBurstDetector`)**:
-   Fires when an internal host triggers $\ge 5$ NXDOMAIN or SERVFAIL responses within a 30-second sliding window, indicating potential domain generation algorithms (DGA) or misconfigured DNS resolution.
-2. **`TCP_RETRANSMISSION` (`TcpRetransmissionDetector`)**:
-   Passively identifies repeated sequence numbers on TCP connections, signaling network path congestion, packet loss, or poor link quality.
-3. **`EXCESSIVE_FANOUT` (`ExcessiveFanOutDetector`)**:
-   Detects a single source endpoint attempting connections to $\ge 15$ distinct destinations within 10 seconds, characteristic of horizontal port scanning or rapid peer discovery.
-4. **`TRAFFIC_VOLUME_SPIKE` (`TrafficVolumeSpikeDetector`)**:
-   Maintains a rolling 10-second volume baseline with warmup period. Alerts when short-term volume surges beyond $3\times$ the established baseline.
+### Features:
+- **Comprehensive Record Parsing (`DnsMessageParser`)**:
+  - `A` Records (Type 1): IPv4 address resolution.
+  - `AAAA` Records (Type 28): IPv6 16-byte address resolution (RFC 3596).
+  - `CNAME` Records (Type 5): Canonical domain name aliases.
+  - `TXT` Records (Type 16): SPF, DKIM, and arbitrary text records (RFC 1035).
+- **4-Tuple Matching**: Queries and responses are paired using `(clientIp:clientPort -> serverIp:serverPort)` and 16-bit Transaction ID (`TxID`).
+- **Retransmission Handling**: Retransmitted queries with identical 4-tuples and TxIDs update existing transactions without creating orphan duplicates.
+- **Repeated TxID Collision Isolation**: When a client reuses a TxID for a different domain while the previous query is pending, the prior query is closed as `UNANSWERED`.
+- **Query Expiration**: Queries exceeding the observation window (default 10s, configurable) are timed out and transitioned to status `UNANSWERED` (amber badge).
 
 ---
 
-## 4. Alert Investigation & Triage Workflow
+## 4. Alert Grouping & Incident Timeline
 
-### Triage States
-Each detected security alert maintains a dedicated triage lifecycle stored in SQLite:
-- **`NEW`**: Unreviewed alert emitted by the detection engine.
-- **`ACKNOWLEDGED`**: Analyst has seen the alert and initiated investigation.
-- **`REVIEWED`**: Investigation completed and remediation or validation documented.
-- **`FALSE_POSITIVE`**: Alert verified as benign or expected in the monitored environment.
+Rather than overwhelming analysts with disconnected alert rows, NetGuard 2.0 aggregates security alerts into cohesive **Incident Groups**:
 
-### Analyst Collaboration Notes
-Analysts can right-click any alert in the **Alerts** tab to set status or attach rich notes (e.g., "Internal vulnerability scanner IP 10.0.0.25 - expected during scheduled maintenance window"). All notes and status transitions are persisted transactionally in SQLite schema v2.
+### 4.1 Documented Grouping Key
+$$\text{GroupKey} = \langle\text{detectorId}\rangle : \langle\text{primaryEndpoint}\rangle$$
+Where `primaryEndpoint` is automatically parsed from the alert's affected IP address. If unassigned, it falls back to `{detectorId}:{sessionId}`.
+
+### 4.2 Correlation Window
+Alerts occurring within **60 seconds** of the last event in an active incident group are coalesced into the same group.
+
+### 4.3 Incident Investigation Split Pane
+- **Master Incident Table**: Displays Severity, Review Status, Incident ID, Title, Grouping Key, Affected Endpoints, Alert Count, First/Last Seen, Duration, and Analyst Notes.
+- **Investigation Detail & Timeline**:
+  - Displays complete evidence summaries and affected endpoints.
+  - Interactive **Timeline Table**: Chronological list of events with timestamp, frame number, severity, and event description.
+  - **Direct Packet Cross-Referencing**: Double-clicking an incident row or timeline event instantly selects and jumps to that frame in the main Packet Table.
+- **Triage Workflow**: One-click actions to set review status (`ACKNOWLEDGED`, `REVIEWED`, `FALSE_POSITIVE`) and edit investigation notes, which automatically persist to the SQLite database and propagate to all member alerts.
 
 ---
 
-## 5. Privacy-Safe PCAP Export Profiles
+## 5. Privacy-Preserving PCAP & Report Exports
 
-NetGuard 2.0 provides 3 export profiles for sharing packet captures with third-party incident responders, educational peers, or bug bounty platforms:
+NetGuard provides three export profiles for defensive sharing:
 
-1. **`Credential-Sanitized`**:
-   Zeroes out recognized plaintext passwords, Basic auth headers, FTP credentials, and Telnet tokens, leaving packet structures intact and recalculating valid IPv4 and TCP/UDP checksums.
-2. **`Headers-Only`**:
-   Truncates application payloads to 0 bytes while preserving Ethernet, IPv4/IPv6, and TCP/UDP/ICMP headers with valid checksums.
-3. **`Anonymized Headers-Only`**:
-   Combines 0-byte payload truncation with deterministic, prefix-preserving IP pseudonymization and MAC address anonymization.
+1. **Credential-Sanitized**: Overwrites sensitive passwords and authorization tokens with `[REDACTED_PASSWORD]`, recalculating IPv4 and transport checksums while preserving non-sensitive payloads.
+2. **Headers-Only**: Truncates transport payloads to 0 bytes, recalculating valid transport and IP checksums for bandwidth analysis.
+3. **Anonymized Headers-Only**: Strips payloads and applies collision-free, bijective mappings across the export session:
+   - **IPv4**: Mapped to RFC 1918 `10.0.0.0/16`.
+   - **IPv6**: Mapped to RFC 4193 ULA `fd00::/16`.
+   - **MAC**: Mapped to IEEE 802 Locally Administered `02:00:00:00:xx:yy`.
+   - **ARP**: Rewrites in-frame sender/target MAC and IP to match Ethernet header mappings.
+   - **Fail-Safe Link Policy**: Unsupported link layers (e.g. non-Ethernet encapsulations) are skipped to prevent identity leakage, and recorded in `.manifest.json`.
 
-### Cryptographic Export Manifest (`.manifest.json`)
-Every export automatically writes a companion manifest JSON file containing:
-- Unique Export ID and Session ID.
-- Applied sanitization profile and transformation list.
-- Original and exported packet counts and byte sizes.
-- **SHA-256 Checksum** computed over the exported PCAP file for verifiable chain-of-custody.
+---
+
+## 6. User-Facing Integration & Usability
+
+- **Filter Presets & Suggestions**: One-click dropdown presets for insecure protocols, high-severity alerts, TCP SYN/RST flags, DNS traffic, TLS handshakes, outgoing/incoming flows, and bookmarks. Right-clicking the filter bar reveals quick syntax suggestions (`ip.addr == ...`, `direction == ...`, etc.).
+- **Bidirectional Cross-Navigation**: Double-clicking any row in Connections or Hosts instantly filters the packet table for that conversation or IP.
+- **Historical Session Metadata Restoration**: Reopening a saved session from SQLite accurately restores packet metadata, host aggregates, conversation metadata, security alerts, analyst notes, and incident review states. In strict adherence to NetGuard's defensive privacy architecture, original packet payloads and TCP stream bytes were not persisted to disk; therefore, payload-dependent features (Follow Stream, Hex Dump, and PCAP export) are safely disabled or display "Original packet payload was not retained."
+- **Validated Detector Settings**: Settings dialog exposes all 11 detectors with numeric range validation for thresholds (Port Scan, SYN Flood, DNS Burst, Retransmissions, Fan-Out, Volume Spike).
+- **Responsive Toolbar**: Toolbar is wrapped in a smooth scroll container ensuring all actions (Settings, Export PCAP, Export Report) remain accessible on smaller window sizes.

@@ -12,12 +12,24 @@ buildNumber.properties
 # Logs & temp files
 *.log
 *.tmp
+temp/
+tmp/
 
-# SQLite databases
+# SQLite databases & runtime storage
 *.db
 *.db-journal
 *.db-wal
 *.db-shm
+.netguard/
+
+# Generated reports & exports
+reports/
+*.pcap.export
+*.sanitized.pcap
+
+# Explicitly retain fixture PCAPs
+!src/main/resources/*.pcap
+!src/test/resources/*.pcap
 
 # IDE & Editor files
 .idea/
@@ -32,3 +44,5 @@ Thumbs.db
 # Release binaries
 dist/*.jar
 dist/*.zip
+!dist/CHECKSUMS.txt
+

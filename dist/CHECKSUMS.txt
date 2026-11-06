@@ -1,5 +1,6 @@
-# NetGuard 2.0.0 Release Artifacts - SHA-256 Checksums
-# Generated on 2026-11-06
+# NetGuard 2.0.0 Release Artifact Checksums (SHA-256)
+# Generated: November 6, 2026
+# Verified on Eclipse Temurin JDK 17 (Windows x86_64)
 
-2BEABE9A01EB37EEAEA4EDD00726DADB9ED29B23E68AE27DEDA9FE1ED80D8C5F *netguard-2.0.0-all.jar
-ED1A977D88E548324344AB71C3EC4ABA01B058E07958F42517BAEBF43B845568 *netguard-2.0.0-src.zip
+5d6f2abe1c582f3dce187c6664be503f3fe9da5e178d5b036f22ce2c3b1ea673  netguard-2.0.0-all.jar
+b8bbd4bc48a1149b147c0b8c96006816aa47794d6526ac6a939414c5d891638d  netguard-2.0.0-src.zip

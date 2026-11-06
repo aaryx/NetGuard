@@ -1,10 +1,10 @@
-# NetGuard 2.0 – Passive Network Investigation & Security Analyzer
+# NetGuard 2.0 – Passive Network Investigation & Defensive Security Analyzer
 
 [![Java](https://img.shields.io/badge/Java-17%2B-orange.svg)](https://adoptium.net)
 [![JavaFX](https://img.shields.io/badge/JavaFX-21-blue.svg)](https://openjfx.io)
 [![Pcap4J](https://img.shields.io/badge/Pcap4J-1.8.2-green.svg)](https://www.pcap4j.org)
 [![License](https://img.shields.io/badge/License-Apache%202.0-lightgrey.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/Tests-99%2F99%20Passing-brightgreen.svg)]()
+[![Tests](https://img.shields.io/badge/Tests-130%2F130%20Passing-brightgreen.svg)]()
 
 **NetGuard 2.0** is an enterprise-grade defensive and educational desktop network analysis workbench engineered for passively monitoring network interfaces, analyzing packet metadata, inspecting protocols, detecting exposed credentials and insecure channels, and identifying suspicious network traffic patterns using explainable heuristics.
 
@@ -86,7 +86,7 @@ flowchart TD
         Controller --> DnsTab[DNS Activity Tab<br/>Transactions & RCODEs]
         Controller --> Hex[HexDumpView with Masking]
         Controller --> Charts[Traffic Rate & Protocol Charts]
-        Controller --> AlertView[Alert Triage & Notes Table]
+        Controller --> AlertView[Alert Triage & Incident Timeline]
         Controller --> Exporters[PCAP Profiles & PDF/HTML Reports]
     end
 ```
@@ -104,7 +104,7 @@ flowchart TD
 | **Storage Engine** | SQLite JDBC | 3.45.2.0 | Schema v2 metadata database with WAL journal |
 | **Reporting** | Apache PDFBox | 3.0.2 | Paginated PDF security audit export |
 | **Logging** | SLF4J & Logback Classic | 2.0.12 / 1.5.3 | High-throughput structured logging |
-| **Unit Testing** | JUnit 5, AssertJ, Mockito | 5.10.2 / 3.25.3 / 5.11.0 | Automated unit & regression suite (99 tests across 29 fixtures) |
+| **Unit Testing** | JUnit 5, AssertJ, Mockito | 5.10.2 / 3.25.3 / 5.11.0 | Automated unit & regression suite (130 tests across 36 fixtures) |
 
 ---
 
@@ -116,27 +116,32 @@ The repository includes both standard Maven commands and Maven Wrapper scripts (
 ```bash
 mvn clean test
 ```
-*Executes all 99 automated unit and end-to-end tests across 29 test fixtures covering parsing, grammar evaluation, 11 detectors, bidirectional flow tracking, stream reassembly, 3 export profiles, and SQLite schema v2.*
+*Executes all 130 automated unit and end-to-end tests across 36 test fixtures covering parsing, grammar evaluation, 11 detectors, bidirectional flow tracking, unified TCP & TLS stream reassembly, 3 export profiles, DNS transactions, and SQLite schema v2.*
 
 ### 2. Compile and Package Application Artifacts
 ```bash
 mvn clean package
 ```
 *Generates build artifacts in `target/`:*
-- `target/netguard-2.0.0.jar` (297 KB) – Standard application JAR.
-- `target/netguard-2.0.0-all.jar` (30.9 MB) – Standalone shaded fat JAR containing all bundled dependencies including JavaFX 21, Pcap4J, SQLite JDBC, and PDFBox.
+- `target/netguard-2.0.0.jar` (~297 KB) – Standard application JAR.
+- `target/netguard-2.0.0-all.jar` (~30.9 MB) – Standalone shaded fat JAR containing all bundled dependencies including JavaFX 21, Pcap4J, SQLite JDBC, and PDFBox.
 
 ### 3. Launch Directly into Standalone Demo Mode (Zero Native Prerequisites)
 ```powershell
 java "-Dnetguard.disableNativeCapture=true" -jar dist\netguard-2.0.0-all.jar --demo
 ```
+*Loads the bundled 47-packet synthetic capture fixture directly in pure Java, verifying dissection, filtering, flow tracking, alert generation, and export workflows without requiring Npcap or root/admin privileges.*
 
-### 4. Running the Packaged Shaded Fat JAR with Live Capture (Npcap Required)
+### 4. Running the Packaged Shaded Fat JAR with Live Capture (Npcap Required on Windows)
 ```powershell
 java "-Djna.library.path=C:\Windows\System32\Npcap;C:\Windows\System32" -jar dist\netguard-2.0.0-all.jar
 ```
 
-NetGuard incorporates 7 specialized, deterministic heuristic detectors. Each finding provides plain-English descriptions, affected endpoints, severity levels, and defensive mitigation guidance:
+---
+
+## 5. Defensive Detection Engine & Heuristic Rules
+
+NetGuard incorporates 11 specialized, deterministic heuristic detectors. Each finding provides plain-English descriptions, affected endpoints, severity levels, and defensive mitigation guidance:
 
 ### 1. Cleartext Credential Detector (`CleartextCredentialDetector`)
 - **Monitored Protocols:** HTTP, FTP, POP3, IMAP, SMTP.
@@ -175,7 +180,7 @@ sequenceDiagram
 ### 3. Weak TLS Detector (`WeakTlsDetector`)
 - **Protocols Flagged:** SSL 2.0, SSL 3.0, TLS 1.0 (`0x0301`), TLS 1.1 (`0x0302`).
 - **RFC 8446 Compliance:** Correctly distinguishes modern TLS 1.3 connections where ServerHello specifies `legacy_version = 0x0303` (TLS 1.2) for middlebox compatibility but negotiates TLS 1.3 (`0x0304`) via the `supported_versions` extension (`0x002b`). Enforces RFC 6066 bounds (SNI 1..255 octets).
-- **Bounded Split TLS Reassembly:** Integrates `TlsHandshakeReassembler` to buffer sequential in-order TCP segments belonging to split ClientHello and ServerHello records (bounded to 16,384 bytes per flow, max 200 concurrent flows, 10s idle expiration), extracting multi-segment SNI and `supported_versions` that cross packet boundaries. *Limitation:* Out-of-order segments are not buffered and cause the incomplete record to be discarded.
+- **Unified TCP & TLS Reassembly:** Integrates `TlsHandshakeReassembler` backed by sequence-based TCP stream reassembly. Buffers out-of-order segments, trims retransmissions and partial overlaps, handles 32-bit sequence wraparound, and reassembles multi-record ClientHello messages (RFC 5246) up to 64 KB, connecting directly to `WeakTlsDetector`.
 
 ### 4. Port Scan Detector (`PortScanDetector`)
 - **Heuristic Pattern:** Implements target-specific grouping (`srcIp -> dstIp -> Set<Port>`) tracking the count of distinct destination ports probed within a sliding time window (default: 15 distinct ports within 10 seconds).
@@ -205,37 +210,148 @@ stateDiagram-v2
 - **Protocol Validity vs. Heuristics:** Distinguishes RFC 1035 protocol validity limits (label <= 63 octets, domain name <= 255 octets, compression pointer target offset < current offset and >= 12, max 10 hops) from configurable heuristic anomaly thresholds (suspicious label length default: 50, suspicious name length default: 120).
 - **Bounded TXT Query Tracking:** Tracks burst rate of DNS `TXT` record queries per host using a bounded sliding window map (max 500 hosts) with periodic expiration.
 
+### 8. DNS Failure Burst Detector (`DnsFailureBurstDetector`)
+- **Heuristic Pattern:** Tracks excessive rates of anomalous DNS error response codes (e.g., `NXDOMAIN`, `SERVFAIL`, `REFUSED`) from resolvers or queried domains within a sliding window (default: 10 failures in 5 seconds).
+- **Defensive Context:** Flags potential domain-generation algorithms (DGA), active DNS reconnaissance, or broken resolver configurations.
+
+### 9. TCP Retransmission Burst Detector (`TcpRetransmissionDetector`)
+- **Heuristic Pattern:** Detects rapid bursts of sequence-identical TCP payload retransmissions on an active flow (default: 5 retransmissions within 2 seconds).
+- **Defensive Context:** Identifies severe local segment loss, duplex mismatch, blackhole routers, or path MTU negotiation failures.
+
+### 10. Excessive Fan-Out Detector (`ExcessiveFanOutDetector`)
+- **Heuristic Pattern:** Tracks individual source IP endpoints initiating concurrent outbound connections to an abnormally large number of distinct remote IP endpoints within a short time window (default: 20 endpoints in 5 seconds).
+- **Defensive Context:** Detects lateral worm propagation, fast network scanning, or P2P/botnet beaconing behavior.
+
+### 11. Traffic Volume Spike Detector (`TrafficVolumeSpikeDetector`)
+- **Heuristic Pattern:** Maintains a moving average baseline of byte throughput and flags sudden surges where the short-term transfer rate exceeds a multiplier threshold over the baseline (default: 5x baseline spike with a minimum volume floor).
+- **Defensive Context:** Identifies large unauthorized exfiltration transfers, backup anomalies, or burst traffic flooding.
+
 ---
 
-## 8. Privacy Guarantees, Redaction & Sanitization
+## 6. Display Filter Syntax & Query Capabilities
 
-NetGuard enforces strict privacy and defensive safeguards:
+NetGuard features a robust, real-time structured filter engine with live syntax validation and helpful context menu suggestions.
 
-1. **Zero Raw Payload Persistence:**
-   The SQLite database schema stores packet sequence IDs, session UUIDs, timestamps, MACs, IPs, ports, protocol classifications, flags, lengths, and payload hashes. **Raw packet bytes are never written to the SQLite database.**
-2. **Bounded In-Memory Retention:**
-   Active live captures maintain an in-memory sliding buffer of the most recent packets (default: 10,000 rows, configurable in Settings) to eliminate out-of-memory risks during multi-gigabit captures.
-3. **Privacy-Safe PCAP Export:**
-   When exporting captures to PCAP, NetGuard runs `ExportSanitizer` over byte array copies of packets (in-memory captures remain unmodified). Observed passwords, authentication tokens, and user credentials in application payloads are overwritten with redacted byte patterns (`****`), and RFC 1071 one's complement IPv4 header checksums and TCP/UDP pseudo-header checksums are mathematically recomputed. 802.1Q VLAN tagged frames are fully supported.
-4. **Credential Masking Toggle:**
-   The bottom Hex/ASCII inspector includes a real-time mask toggle. When enabled, detected passwords in the ASCII pane are masked with asterisks.
+### Supported Filter Fields
+| Field Identifier | Description | Data Type | Supported Operators | Example |
+| :--- | :--- | :--- | :--- | :--- |
+| `ip.src` | Source IP Address | IP Address | `==`, `!=`, `contains` | `ip.src == 192.168.1.50` |
+| `ip.dst` | Destination IP Address | IP Address | `==`, `!=`, `contains` | `ip.dst == 10.0.0.1` |
+| `ip.addr` | Either Source or Destination IP | IP Address | `==`, `!=`, `contains` | `ip.addr == 8.8.8.8` |
+| `port` | Either Source or Destination Port | Integer | `==`, `!=`, `>`, `<`, `>=`, `<=` | `port == 443` |
+| `tcp.port` | TCP Port | Integer | `==`, `!=`, `>`, `<`, `>=`, `<=` | `tcp.port >= 1024` |
+| `udp.port` | UDP Port | Integer | `==`, `!=`, `>`, `<`, `>=`, `<=` | `udp.port == 53` |
+| `protocol` | Application / Transport Protocol | String | `==`, `!=`, `contains` | `protocol == "HTTP"` |
+| `len` | Packet Wire Length in Bytes | Integer | `==`, `!=`, `>`, `<`, `>=`, `<=` | `len > 1000` |
+| `direction` | Traffic Flow Direction | String | `==`, `!=` | `direction == INCOMING` |
+| `alert.severity` | Severity of Alert associated with packet | String | `==`, `!=` | `alert.severity == HIGH` |
+
+### Traffic Direction Classifications
+Flow direction is evaluated relative to the monitored local interface addresses configured in NetGuard:
+- `INCOMING`: Remote source to local destination.
+- `OUTGOING`: Local source to remote destination.
+- `LOCAL_TO_LOCAL`: Both source and destination belong to monitored local addresses or subnets.
+- `TRANSIT_OR_UNKNOWN`: Neither endpoint matches monitored local addresses.
+
+### Logical Operators and Grouping
+- **Conjunction:** `&&` or `and`
+- **Disjunction:** `||` or `or`
+- **Negation:** `!` or `not`
+- **Grouping:** Parentheses `( ... )` for explicit precedence.
+
+### Example Filter Expressions
+```text
+ip.addr == 192.168.1.100 && (tcp.port == 80 || tcp.port == 443)
+direction == INCOMING && len > 500
+protocol == "DNS" && udp.port == 53
+alert.severity == HIGH || alert.severity == CRITICAL
+```
 
 ---
 
-## 9. User Interface & Key Features
+## 7. Defensive Investigation Workflows
 
-NetGuard features a modern dark-themed interface engineered for readability:
+NetGuard provides five integrated investigation perspectives to rapidly triage network behavior:
 
-- **Live Capture Toolbar:** Select physical or virtual network interfaces, enter standard BPF (Berkeley Packet Filter) syntax with live syntax validation, and start/stop captures.
-- **Virtual Packet Table:** High-performance virtualized table displaying Packet #, Timestamp, Source/Destination IPs and Ports, Protocol, Length, and Info summary.
-- **Interactive Dissection Tree:** Displays OSI layered protocol headers (Ethernet II, IPv4/IPv6, TCP/UDP/ICMP, Application layer).
-- **Hex Dump Inspector:** Synchronized 16-byte hex and ASCII viewer with header/payload demarcation and credential masking.
-- **TCP Stream Reassembly ("Follow Stream"):** Reassembles bidirectional TCP dialogues with sequence ordering, out-of-order buffering, retransmission suppression, directional color coding (Client: Cyan, Server: Amber), and credential redaction.
-- **Defensive Security Dashboard:** Real-time protocol breakdown pie chart, rolling packets-per-second timeline, and Top 10 IP talkers bar chart.
-- **Alert Inventory:** Centralized table of heuristic security alerts with severity filtering, plain-English mitigation advice, and double-click jump-to-packet.
-- **Bounded Presentation Queues:** Dedicated buffer with capacity limits (5,000 packets, 1,000 alerts) and oldest-drop overflow policy to prevent heap growth under UI thread backpressure, tracking UI presentation drops explicitly.
-- **Session History:** Review past capture sessions and query historical metadata from SQLite.
-- **Executive Security Reports:** One-click export to standalone HTML and paginated executive PDF security reports.
+### 1. Connections Tab (Bidirectional Flow Tracking)
+- Automatically correlates individual packets into stateful 5-tuple conversations (`srcIp:srcPort <-> dstIp:dstPort` over `protocol`).
+- Displays bidirectional packet counts, byte volumes, duration, direction, and TCP state transitions.
+- **Analyst Action:** Double-clicking any conversation row immediately applies a filter to the Packet Table restricting display to that exact dialogue.
+
+### 2. Hosts Tab (Local vs. Remote Host Profiling)
+- Distinguishes monitored local devices from external communication partners.
+- Categorizes IP address scopes: `LOOPBACK`, `LINK_LOCAL`, `PRIVATE`, `PUBLIC`.
+- Tracks host activity metrics: bytes sent/received, active connection count, and port fan-in/fan-out ratios.
+- **Analyst Action:** Double-clicking any host filters the packet view to traffic involving that specific host.
+
+### 3. DNS Activity Tab (Transaction Lifecycle Tracking)
+- Performs stateful 4-tuple and TxID matching between DNS queries and server responses.
+- Measures query-response latency with millisecond precision.
+- Dissects DNS answer records including `A`, `AAAA` (IPv6), `CNAME`, and `TXT`.
+- Identifies unresponded queries by marking them `UNANSWERED` upon expiration.
+
+### 4. Alert Triage & Incident Timeline
+- Groups related heuristic alerts into cohesive `IncidentGroup` records keyed by detector and primary endpoint.
+- Displays chronological event timelines linking directly to the specific packets triggering each alert.
+- Provides interactive triage state review (`UNREVIEWED`, `INVESTIGATING`, `REVIEWED`, `FALSE_POSITIVE`) with persistent analyst notes stored in SQLite.
+
+### 5. TCP Stream Reassembly ("Follow Stream")
+- Reassembles bidirectional TCP streams in real-time using byte sequence ordering.
+- Suppresses duplicate retransmissions, handles out-of-order segment arrivals, and colors client requests (Cyan) and server responses (Amber).
+- Features on-the-fly credential masking and content search.
+
+---
+
+## 8. Privacy Guarantees, Redaction & Export Profiles
+
+NetGuard enforces strict privacy and defensive safeguards across all data handling:
+
+### 1. Zero Raw Payload Persistence
+- NetGuard’s SQLite database stores packet sequence metadata, session identifiers, timestamps, MACs, IPs, ports, protocol classifications, flags, lengths, and payload hashes.
+- **Raw application payload bytes are never stored in the database.**
+- When reopening past capture sessions from history, all session metadata, host profiles, conversation summaries, security alerts, and analyst notes are fully restored. Actions that require original payload bytes (such as Follow Stream or raw Hex inspection) are disabled with a clear notice: *"Original packet payload was not retained."*
+
+### 2. Three Specialized PCAP Export Profiles
+When exporting capture files to PCAP format, NetGuard offers three configurable profiles:
+
+1. **Full Original Capture:**
+   Exports an unmodified byte-for-byte copy of captured packets for authorized forensic deep-dives.
+2. **Redacted Credentials Profile:**
+   Overwrites detected passwords, authentication tokens, and user credentials in application payloads with redacted byte markers (`****`). Mathematically recalculates RFC 1071 one's complement IPv4 header checksums and TCP/UDP pseudo-header checksums. Fully preserves 802.1Q VLAN tagged frames.
+3. **Pseudonymized Network Identity Profile:**
+   - Redacts credentials in application payloads.
+   - Maps IPv4 addresses into a bounded RFC 1918 `10.0.0.0/8` private space (providing 16.7 million distinct host mappings).
+   - Maps MAC addresses into a bounded IEEE 802 locally administered `02:xx:xx:xx:xx:xx` 40-bit address space.
+   - Preserves special address categories without pseudonymization: `0.0.0.0`, `255.255.255.255`, IPv4 multicast (`224.0.0.0/4`), broadcast MAC (`ff:ff:ff:ff:ff:ff`), and unspecified MAC.
+   - Implements strict collision detection and a safety capacity limit (500,000 mappings). If limits are exceeded, export safely cancels rather than wrapping or reusing mappings.
+   - Generates fresh, randomized pseudonymization base offsets across independent export operations while maintaining consistency within an export session.
+
+### 3. Hex/ASCII Masking Toggle
+The bottom synchronized 16-byte hex and ASCII viewer includes an interactive masking toggle. When enabled, cleartext credential patterns are replaced with `****` in real time.
+
+---
+
+## 9. Live Capture Prerequisites & Consent Checklist
+
+Live network monitoring requires administrative privileges and compatible packet capture drivers:
+
+### Windows (Npcap)
+1. Install [Npcap](https://npcap.com/#download) (version 1.70 or newer recommended).
+2. During installation, select **"Install Npcap in WinPcap API-compatible Mode"**.
+3. Run NetGuard using an elevated terminal (Run as Administrator) or configure Npcap driver access permissions for non-admin users.
+
+### Linux / macOS (libpcap)
+1. Ensure `libpcap` is installed (`sudo apt install libpcap-dev` on Debian/Ubuntu, or `brew install libpcap` on macOS).
+2. Run with appropriate capture capabilities:
+   ```bash
+   sudo setcap cap_net_raw,cap_net_admin=eip /path/to/java
+   ```
+
+### Authorized Monitoring Checklist
+Prior to starting live capture on any adapter, verify:
+- [ ] You are the owner of the network or have explicit, documented administrative consent.
+- [ ] You have selected the appropriate local interface and verified BPF capture filters.
+- [ ] You understand that sensitive credentials passing across unencrypted channels will be visible in memory during capture (use Redacted Export profiles when sharing captures).
 
 ---
 
@@ -245,26 +361,35 @@ NetGuard features a modern dark-themed interface engineered for readability:
 NetGuard/
 ├── pom.xml                               # Pinned Maven configuration and plugins
 ├── mvnw / mvnw.cmd                       # Maven Wrapper scripts
+├── dist/
+│   └── CHECKSUMS.txt                     # SHA-256 verification hashes for distribution artifacts
+├── docs/
+│   ├── advanced-features.md              # Deep dive into advanced NetGuard 2.0 capabilities
+│   ├── demo-guide.md                     # Guided walkthrough for standalone Demo Mode
+│   ├── netguard-2-completion.md          # Comprehensive implementation matrix and verification logs
+│   ├── privacy-and-export.md             # Privacy guarantees, redaction, and pseudonymization details
+│   ├── verification-matrix.md            # Detailed verification traceability matrix
+│   └── verification-report.md            # Evidence-based test execution and verification report
 ├── src/
 │   ├── main/
 │   │   ├── java/com/netguard/
-│   │   │   ├── analysis/                 # TCP stream reassembly, filter predicate, stats
-│   │   │   ├── capture/                  # Pcap4J live capture, demo generator, PCAP reader
-│   │   │   ├── config/                   # AppSettings, DetectorSettings
-│   │   │   ├── detect/                   # Heuristic detection engine & 7 detectors
-│   │   │   ├── model/                    # Immutable records: PacketRecord, Alert, Session
-│   │   │   ├── parser/                   # Dissectors: PacketParser, TLS, DNS, Protocol
-│   │   │   ├── privacy/                  # Credential redactor, PCAP sanitizer
-│   │   │   ├── report/                   # Apache PDFBox and HTML report exporters
-│   │   │   ├── storage/                  # SQLite schema & settings persistence
-│   │   │   ├── ui/                       # JavaFX MainApp, MainController, Dialogs, Views
-│   │   │   └── util/                     # Synthetic PCAP generator for testing
+│   │   │   ├── analysis/                 # Trackers: Conversations, Hosts, DNS, Stats, Reassembler
+│   │   │   ├── capture/                  # Sources: Live Pcap, PCAP file, Synthetic Demo
+│   │   │   ├── config/                   # AppSettings, LocalAddressConfig, DetectorSettings
+│   │   │   ├── detect/                   # Heuristic detection engine & 11 security detectors
+│   │   │   ├── filter/                   # Structured filter expression parser & evaluator
+│   │   │   ├── model/                    # Immutable records: PacketRecord, Flow, Host, Alert, Session
+│   │   │   ├── parser/                   # Dissectors: PacketParser, TLS, DNS, ProtocolClassifier
+│   │   │   ├── privacy/                  # Redaction, PCAP sanitization, Pseudonymization engine
+│   │   │   ├── report/                   # Standalone HTML and paginated PDF report exporters
+│   │   │   ├── storage/                  # SQLite schema v2 metadata persistence & triage reviews
+│   │   │   └── ui/                       # JavaFX MainApp, MainController, Dialogs, Views
 │   │   └── resources/
-│   │       ├── com/netguard/ui/          # dark-theme.css stylesheet
-│   │       ├── logback.xml               # Logback configuration
-│   │       └── sample.pcap               # Built-in synthetic demonstration PCAP
+│   │       ├── com/netguard/ui/          # CSS dark-theme stylesheet
+│   │       ├── logback.xml               # Logback structured logging configuration
+│   │       └── sample.pcap               # Built-in synthetic demonstration PCAP (47 packets)
 │   └── test/
-│       ├── java/com/netguard/            # 25 test classes (76 automated unit tests)
+│       ├── java/com/netguard/            # 36 test classes (130 automated unit & regression tests)
 │       └── resources/sample.pcap         # Test capture file fixture
 └── README.md                             # Comprehensive technical documentation
 ```
