@@ -1,0 +1,1097 @@
+package com.netguard.ui;
+
+import com.netguard.analysis.PacketFilter;
+import com.netguard.analysis.SessionSnapshot;
+import com.netguard.analysis.StreamReassembler;
+import com.netguard.capture.CaptureService;
+import com.netguard.capture.InterfaceProvider;
+import com.netguard.capture.LiveCaptureSource;
+import com.netguard.capture.PcapFileService;
+import com.netguard.config.AppSettings;
+import com.netguard.model.Alert;
+import com.netguard.model.CaptureState;
+import com.netguard.model.NetworkInterfaceInfo;
+import com.netguard.model.PacketRecord;
+import com.netguard.model.Protocol;
+import com.netguard.model.Session;
+import com.netguard.model.Severity;
+import com.netguard.privacy.ExportSanitizer;
+import com.netguard.report.HtmlReportExporter;
+import com.netguard.report.PdfReportExporter;
+import com.netguard.storage.SettingsRepository;
+import com.netguard.storage.SqliteRepository;
+import javafx.application.Platform;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.transformation.FilteredList;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.chart.*;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
+import javafx.stage.FileChooser;
+import javafx.stage.Stage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.File;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * Main Controller for the NetGuard JavaFX Desktop Application.
+ *
+ * Implements:
+ * 1. Complete capture controls (Live, Demo, Import, Export, Settings, Clear).
+ * 2. Virtualized TableView with bounded row retention and protocol row styling.
+ * 3. Structured Layer Details Tree and Aligned Hex/ASCII dump with credential masking.
+ * 4. Reactive Dashboard (Pie, Line, and Bar charts) updated in bounded batches (~200ms).
+ * 5. Defensive Alerts tab with severity filtering and packet cross-referencing.
+ * 6. Historical session inspection via SQLite repository.
+ */
+public final class MainController {
+    private static final Logger log = LoggerFactory.getLogger(MainController.class);
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
+
+    private final Stage stage;
+    private final CaptureService captureService;
+    private final SqliteRepository sqliteRepository;
+    private final SettingsRepository settingsRepository;
+    private final AppSettings settings;
+
+    // Root layout
+    private BorderPane root;
+
+    // Toolbar Controls
+    private ComboBox<NetworkInterfaceInfo> interfaceCombo;
+    private Button refreshInterfacesBtn;
+    private TextField bpfField;
+    private Button validateBpfBtn;
+    private Button startBtn;
+    private Button stopBtn;
+    private Button clearBtn;
+    private Button demoBtn;
+    private Button importBtn;
+    private Button exportPcapBtn;
+    private Button exportReportBtn;
+    private Button settingsBtn;
+
+    // Status Bar Controls
+    private Label stateLabel;
+    private Label packetCountLabel;
+    private Label byteCountLabel;
+    private Label alertCountLabel;
+    private Label dropCountLabel;
+    private Label ppsLabel;
+
+    // Packet Table & Filters
+    private final ObservableList<PacketRecord> retainedPackets = FXCollections.observableArrayList();
+    private FilteredList<PacketRecord> filteredPackets;
+    private TableView<PacketRecord> packetTable;
+    private ComboBox<String> filterProtoCombo;
+    private TextField filterIpField;
+    private TextField filterPortField;
+    private TextField filterSearchField;
+    private CheckBox autoScrollCheck;
+
+    // Details & Hex
+    private TreeView<String> layerTreeView;
+    private HexDumpView hexDumpView;
+
+    // Alerts Tab
+    private final ObservableList<Alert> alertList = FXCollections.observableArrayList();
+    private FilteredList<Alert> filteredAlerts;
+    private TableView<Alert> alertsTable;
+    private ComboBox<String> alertSeverityCombo;
+
+    // Dashboard Charts
+    private PieChart protoPieChart;
+    private LineChart<Number, Number> ppsLineChart;
+    private BarChart<String, Number> talkersBarChart;
+    private XYChart.Series<Number, Number> ppsSeries;
+    private Label dashTotalPackets, dashTotalBytes, dashTotalAlerts, dashDrops;
+
+    // Sessions Tab
+    private final ObservableList<Session> sessionList = FXCollections.observableArrayList();
+    private TableView<Session> sessionTable;
+
+    // UI update throttle and bounded batch buffers (bounded to prevent unbounded heap growth under UI backpressure)
+    public static final int MAX_PENDING_UI_PACKETS = 5000;
+    public static final int MAX_PENDING_UI_ALERTS = 1000;
+    private final Deque<PacketRecord> incomingPacketsBuffer = new ArrayDeque<>(MAX_PENDING_UI_PACKETS);
+    private final Deque<Alert> incomingAlertsBuffer = new ArrayDeque<>(MAX_PENDING_UI_ALERTS);
+    private final AtomicLong uiDroppedPackets = new AtomicLong(0);
+    private final AtomicLong uiDroppedAlerts = new AtomicLong(0);
+    private final AtomicReference<SessionSnapshot> latestSnapshot = new AtomicReference<>();
+    private final AtomicBoolean uiUpdatePending = new AtomicBoolean(false);
+
+    public MainController(Stage stage, CaptureService captureService, SqliteRepository sqliteRepository,
+                          SettingsRepository settingsRepository, AppSettings settings) {
+        this(stage, captureService, sqliteRepository, settingsRepository, settings, false);
+    }
+
+    public MainController(Stage stage, CaptureService captureService, SqliteRepository sqliteRepository,
+                          SettingsRepository settingsRepository, AppSettings settings, boolean isDemo) {
+        this.stage = stage;
+        this.captureService = captureService;
+        this.sqliteRepository = sqliteRepository;
+        this.settingsRepository = settingsRepository;
+        this.settings = settings;
+
+        initUi();
+        wireEvents();
+        if (isDemo) {
+            interfaceCombo.setPromptText("Demo Simulation (Virtual Adapter)");
+            startBtn.setDisable(true);
+        } else {
+            refreshInterfaces();
+        }
+        loadSessions();
+    }
+
+    public BorderPane getRoot() {
+        return root;
+    }
+
+    private void initUi() {
+        root = new BorderPane();
+        root.setStyle("-fx-background-color: #0f172a;");
+
+        // 1. Top Toolbar
+        ToolBar toolBar = createToolbar();
+        root.setTop(toolBar);
+
+        // 2. Main Tabs
+        TabPane tabPane = new TabPane();
+        tabPane.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+
+        Tab packetsTab = new Tab("Packets", createPacketsTab());
+        Tab dashboardTab = new Tab("Dashboard", createDashboardTab());
+        Tab alertsTab = new Tab("Alerts", createAlertsTab());
+        Tab historyTab = new Tab("Session History", createHistoryTab());
+
+        tabPane.getTabs().addAll(packetsTab, dashboardTab, alertsTab, historyTab);
+        root.setCenter(tabPane);
+
+        // 3. Bottom Status Bar
+        HBox statusBar = createStatusBar();
+        root.setBottom(statusBar);
+    }
+
+    private ToolBar createToolbar() {
+        interfaceCombo = new ComboBox<>();
+        interfaceCombo.setPrefWidth(220);
+        interfaceCombo.setPromptText("Select Network Interface");
+
+        refreshInterfacesBtn = new Button("↻");
+        refreshInterfacesBtn.setTooltip(new Tooltip("Refresh available network adapters"));
+
+        bpfField = new TextField();
+        bpfField.setPromptText("BPF Filter (e.g. tcp port 80 or udp)");
+        bpfField.setPrefWidth(200);
+
+        validateBpfBtn = new Button("Validate BPF");
+        validateBpfBtn.setTooltip(new Tooltip("Validate BPF filter syntax using native libpcap"));
+
+        startBtn = new Button("Start Capture");
+        startBtn.getStyleClass().add("button-success");
+
+        stopBtn = new Button("Stop");
+        stopBtn.getStyleClass().add("button-danger");
+        stopBtn.setDisable(true);
+
+        clearBtn = new Button("Clear");
+        demoBtn = new Button("Demo Mode");
+        demoBtn.getStyleClass().add("button-primary");
+
+        importBtn = new Button("Import PCAP");
+        exportPcapBtn = new Button("Export PCAP");
+        exportReportBtn = new Button("Export Report");
+        settingsBtn = new Button("Settings");
+
+        return new ToolBar(
+                new Label("Adapter:"), interfaceCombo, refreshInterfacesBtn,
+                new Separator(),
+                new Label("BPF:"), bpfField, validateBpfBtn,
+                new Separator(),
+                startBtn, stopBtn, clearBtn,
+                new Separator(),
+                demoBtn, importBtn, exportPcapBtn, exportReportBtn,
+                new Separator(),
+                settingsBtn
+        );
+    }
+
+    private VBox createPacketsTab() {
+        VBox box = new VBox(8);
+        box.setPadding(new Insets(8));
+
+        // Display Filter Toolbar
+        HBox filterBar = new HBox(10);
+        filterBar.setAlignment(Pos.CENTER_LEFT);
+        filterBar.setPadding(new Insets(4, 8, 4, 8));
+        filterBar.setStyle("-fx-background-color: #1e293b; -fx-background-radius: 4px;");
+
+        filterProtoCombo = new ComboBox<>();
+        filterProtoCombo.getItems().add("ALL Protocols");
+        for (Protocol p : Protocol.values()) {
+            filterProtoCombo.getItems().add(p.name());
+        }
+        filterProtoCombo.setValue("ALL Protocols");
+
+        filterIpField = new TextField();
+        filterIpField.setPromptText("Filter IP...");
+        filterIpField.setPrefWidth(120);
+
+        filterPortField = new TextField();
+        filterPortField.setPromptText("Port...");
+        filterPortField.setPrefWidth(80);
+
+        filterSearchField = new TextField();
+        filterSearchField.setPromptText("Search text/summary...");
+        HBox.setHgrow(filterSearchField, Priority.ALWAYS);
+
+        autoScrollCheck = new CheckBox("Auto-scroll");
+        autoScrollCheck.setSelected(true);
+        autoScrollCheck.setStyle("-fx-text-fill: #94a3b8;");
+
+        filterBar.getChildren().addAll(
+                new Label("Display Filter:"), filterProtoCombo, filterIpField, filterPortField, filterSearchField, autoScrollCheck
+        );
+
+        // Packet Table
+        filteredPackets = new FilteredList<>(retainedPackets, p -> true);
+        packetTable = new TableView<>(filteredPackets);
+        packetTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<PacketRecord, String> colNo = new TableColumn<>("#");
+        colNo.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getId())));
+        colNo.setPrefWidth(60);
+
+        TableColumn<PacketRecord, String> colTime = new TableColumn<>("Time");
+        colTime.setCellValueFactory(d -> new SimpleStringProperty(TIME_FMT.format(d.getValue().getTimestamp())));
+        colTime.setPrefWidth(100);
+
+        TableColumn<PacketRecord, String> colSrc = new TableColumn<>("Source");
+        colSrc.setCellValueFactory(d -> new SimpleStringProperty(
+                d.getValue().getSourceIp() != null ? d.getValue().getSourceIp() + (d.getValue().getSourcePort() != null ? ":" + d.getValue().getSourcePort() : "")
+                        : (d.getValue().getSourceMac() != null ? d.getValue().getSourceMac() : "N/A")));
+        colSrc.setPrefWidth(170);
+
+        TableColumn<PacketRecord, String> colDst = new TableColumn<>("Destination");
+        colDst.setCellValueFactory(d -> new SimpleStringProperty(
+                d.getValue().getDestIp() != null ? d.getValue().getDestIp() + (d.getValue().getDestPort() != null ? ":" + d.getValue().getDestPort() : "")
+                        : (d.getValue().getDestMac() != null ? d.getValue().getDestMac() : "N/A")));
+        colDst.setPrefWidth(170);
+
+        TableColumn<PacketRecord, String> colProto = new TableColumn<>("Protocol");
+        colProto.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getProtocol().getDisplayName()));
+        colProto.setPrefWidth(90);
+
+        TableColumn<PacketRecord, String> colLen = new TableColumn<>("Length");
+        colLen.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getWireLength())));
+        colLen.setPrefWidth(70);
+
+        TableColumn<PacketRecord, String> colInfo = new TableColumn<>("Info");
+        colInfo.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getSummary()));
+        colInfo.setPrefWidth(350);
+
+        packetTable.getColumns().addAll(colNo, colTime, colSrc, colDst, colProto, colLen, colInfo);
+
+        // Protocol row coloring
+        packetTable.setRowFactory(tv -> new TableRow<>() {
+            @Override
+            protected void updateItem(PacketRecord item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setStyle("");
+                } else {
+                    String baseColor = switch (item.getProtocol()) {
+                        case HTTP -> "#064e3b";  // Deep Emerald
+                        case TLS -> "#1e1b4b";   // Deep Indigo
+                        case DNS -> "#431407";   // Deep Brown/Amber
+                        case ARP -> "#3b0764";   // Deep Purple
+                        case ICMP -> "#451a03";  // Deep Amber
+                        case FTP, TELNET -> "#7f1d1d"; // Deep Red
+                        default -> "";
+                    };
+                    if (!baseColor.isEmpty()) {
+                        setStyle("-fx-background-color: " + baseColor + ";");
+                    } else {
+                        setStyle("");
+                    }
+                }
+            }
+        });
+
+        // Context Menu on Packet Table (Follow TCP Stream)
+        ContextMenu ctx = new ContextMenu();
+        MenuItem followStreamItem = new MenuItem("Follow TCP Stream");
+        followStreamItem.setOnAction(e -> {
+            PacketRecord sel = packetTable.getSelectionModel().getSelectedItem();
+            if (sel != null && sel.getSourceIp() != null && sel.getDestIp() != null &&
+                sel.getSourcePort() != null && sel.getDestPort() != null) {
+                StreamReassembler.ConversationStream stream = captureService.getStreamReassembler()
+                        .getStream(sel.getSourceIp(), sel.getSourcePort(), sel.getDestIp(), sel.getDestPort());
+                FollowStreamDialog.show(stage, stream);
+            }
+        });
+        ctx.getItems().add(followStreamItem);
+        packetTable.setContextMenu(ctx);
+
+        // Details SplitPane (Tree on Left, Hex on Right)
+        layerTreeView = new TreeView<>();
+        layerTreeView.setShowRoot(false);
+        layerTreeView.setPrefWidth(340);
+
+        hexDumpView = new HexDumpView();
+
+        SplitPane detailsSplit = new SplitPane(layerTreeView, hexDumpView);
+        detailsSplit.setDividerPositions(0.4);
+
+        SplitPane mainSplit = new SplitPane(packetTable, detailsSplit);
+        mainSplit.setOrientation(javafx.geometry.Orientation.VERTICAL);
+        mainSplit.setDividerPositions(0.65);
+        VBox.setVgrow(mainSplit, Priority.ALWAYS);
+
+        box.getChildren().addAll(filterBar, mainSplit);
+        return box;
+    }
+
+    private ScrollPane createDashboardTab() {
+        VBox box = new VBox(16);
+        box.setPadding(new Insets(16));
+        box.setStyle("-fx-background-color: #0f172a;");
+
+        // Key Summary Metric Cards
+        HBox cards = new HBox(14);
+        cards.setAlignment(Pos.CENTER);
+
+        dashTotalPackets = createCard("TOTAL PACKETS", "0", cards);
+        dashTotalBytes = createCard("TOTAL VOLUME", "0 B", cards);
+        dashTotalAlerts = createCard("SECURITY ALERTS", "0", cards);
+        dashDrops = createCard("DROPPED PACKETS", "0 (0 native / 0 app)", cards);
+
+        // Charts
+        HBox chartsBox = new HBox(16);
+        chartsBox.setPrefHeight(340);
+
+        // 1. Protocol Pie Chart
+        protoPieChart = new PieChart();
+        protoPieChart.setTitle("Protocol Breakdown");
+        protoPieChart.setLegendVisible(true);
+        HBox.setHgrow(protoPieChart, Priority.ALWAYS);
+
+        // 2. Packets Per Second Chart
+        NumberAxis xAxis = new NumberAxis();
+        xAxis.setLabel("Time (s)");
+        xAxis.setAutoRanging(true);
+        NumberAxis yAxis = new NumberAxis();
+        yAxis.setLabel("Pkts / Sec");
+        ppsLineChart = new LineChart<>(xAxis, yAxis);
+        ppsLineChart.setTitle("Real-Time Traffic Rate");
+        ppsLineChart.setAnimated(false);
+        ppsSeries = new XYChart.Series<>();
+        ppsSeries.setName("Packets / s");
+        ppsLineChart.getData().add(ppsSeries);
+        HBox.setHgrow(ppsLineChart, Priority.ALWAYS);
+
+        // 3. Top Talkers Bar Chart
+        CategoryAxis catAxis = new CategoryAxis();
+        catAxis.setLabel("Host / Endpoint");
+        NumberAxis numAxis = new NumberAxis();
+        numAxis.setLabel("Bytes Transmitted");
+        talkersBarChart = new BarChart<>(catAxis, numAxis);
+        talkersBarChart.setTitle("Top 10 Talkers");
+        talkersBarChart.setAnimated(false);
+        talkersBarChart.setLegendVisible(false);
+        HBox.setHgrow(talkersBarChart, Priority.ALWAYS);
+
+        chartsBox.getChildren().addAll(protoPieChart, ppsLineChart, talkersBarChart);
+
+        box.getChildren().addAll(cards, chartsBox);
+        ScrollPane sp = new ScrollPane(box);
+        sp.setFitToWidth(true);
+        return sp;
+    }
+
+    private Label createCard(String title, String initialVal, HBox parent) {
+        VBox card = new VBox(4);
+        card.getStyleClass().add("metric-card");
+        card.setPrefWidth(220);
+
+        Label titleLbl = new Label(title);
+        titleLbl.getStyleClass().add("metric-title");
+
+        Label valLbl = new Label(initialVal);
+        valLbl.getStyleClass().add("metric-val");
+
+        card.getChildren().addAll(titleLbl, valLbl);
+        parent.getChildren().add(card);
+        return valLbl;
+    }
+
+    private VBox createAlertsTab() {
+        VBox box = new VBox(8);
+        box.setPadding(new Insets(8));
+
+        HBox filterBar = new HBox(10);
+        filterBar.setAlignment(Pos.CENTER_LEFT);
+        filterBar.setPadding(new Insets(4, 8, 4, 8));
+        filterBar.setStyle("-fx-background-color: #1e293b; -fx-background-radius: 4px;");
+
+        alertSeverityCombo = new ComboBox<>();
+        alertSeverityCombo.getItems().addAll("ALL Severities", "HIGH", "MEDIUM", "LOW");
+        alertSeverityCombo.setValue("ALL Severities");
+
+        Label hint = new Label("Double-click any alert to navigate to and inspect its associated packet.");
+        hint.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+
+        filterBar.getChildren().addAll(new Label("Severity:"), alertSeverityCombo, hint);
+
+        filteredAlerts = new FilteredList<>(alertList, a -> true);
+        alertsTable = new TableView<>(filteredAlerts);
+        alertsTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<Alert, String> colTime = new TableColumn<>("Time");
+        colTime.setCellValueFactory(d -> new SimpleStringProperty(TIME_FMT.format(d.getValue().getTimestamp())));
+        colTime.setPrefWidth(90);
+
+        TableColumn<Alert, String> colSev = new TableColumn<>("Severity");
+        colSev.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getSeverity().getLabel()));
+        colSev.setPrefWidth(80);
+        colSev.setCellFactory(col -> new TableCell<Alert, String>() {
+            @Override
+            protected void updateItem(String item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setText(null);
+                    setGraphic(null);
+                } else {
+                    Label l = new Label(item);
+                    l.setStyle("-fx-font-weight: bold; -fx-padding: 2 6; -fx-background-radius: 3; -fx-text-fill: white; " +
+                            (item.equalsIgnoreCase("High") ? "-fx-background-color: #dc2626;" :
+                             item.equalsIgnoreCase("Medium") ? "-fx-background-color: #d97706;" : "-fx-background-color: #2563eb;"));
+                    setGraphic(l);
+                    setText(null);
+                }
+            }
+        });
+
+        TableColumn<Alert, String> colDet = new TableColumn<>("Detector");
+        colDet.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getDetectorId()));
+        colDet.setPrefWidth(120);
+
+        TableColumn<Alert, String> colTitle = new TableColumn<>("Title");
+        colTitle.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getTitle()));
+        colTitle.setPrefWidth(200);
+
+        TableColumn<Alert, String> colDesc = new TableColumn<>("Description");
+        colDesc.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getSafeDescription()));
+        colDesc.setPrefWidth(260);
+
+        TableColumn<Alert, String> colRemediation = new TableColumn<>("Remediation");
+        colRemediation.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getRemediation()));
+        colRemediation.setPrefWidth(220);
+
+        TableColumn<Alert, String> colPkt = new TableColumn<>("Packet #");
+        colPkt.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getRelatedPacketId())));
+        colPkt.setPrefWidth(70);
+
+        alertsTable.getColumns().addAll(colTime, colSev, colDet, colTitle, colDesc, colRemediation, colPkt);
+        VBox.setVgrow(alertsTable, Priority.ALWAYS);
+
+        box.getChildren().addAll(filterBar, alertsTable);
+        return box;
+    }
+
+    private VBox createHistoryTab() {
+        VBox box = new VBox(10);
+        box.setPadding(new Insets(12));
+
+        HBox topBar = new HBox(12);
+        topBar.setAlignment(Pos.CENTER_LEFT);
+
+        Button reloadSessionsBtn = new Button("Refresh Sessions");
+        reloadSessionsBtn.setOnAction(e -> loadSessions());
+
+        Button openSessionBtn = new Button("View Session Metadata & Alerts");
+        openSessionBtn.getStyleClass().add("button-primary");
+        openSessionBtn.setOnAction(e -> openSelectedSession());
+
+        Label notice = new Label("SQLite metadata storage saves session details and alerts. Payload bytes are never stored.");
+        notice.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+
+        topBar.getChildren().addAll(reloadSessionsBtn, openSessionBtn, notice);
+
+        sessionTable = new TableView<>(sessionList);
+        sessionTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY);
+
+        TableColumn<Session, String> colId = new TableColumn<>("Session ID");
+        colId.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getId().substring(0, Math.min(8, d.getValue().getId().length()))));
+
+        TableColumn<Session, String> colName = new TableColumn<>("Name");
+        colName.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getName()));
+        colName.setPrefWidth(220);
+
+        TableColumn<Session, String> colSource = new TableColumn<>("Source");
+        colSource.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getSourceType().getDisplay()));
+
+        TableColumn<Session, String> colStart = new TableColumn<>("Start Time");
+        colStart.setCellValueFactory(d -> new SimpleStringProperty(d.getValue().getStartTime().toString()));
+
+        TableColumn<Session, String> colPkts = new TableColumn<>("Packets");
+        colPkts.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getPacketCount())));
+
+        TableColumn<Session, String> colAlerts = new TableColumn<>("Alerts");
+        colAlerts.setCellValueFactory(d -> new SimpleStringProperty(String.valueOf(d.getValue().getAlertCount())));
+
+        sessionTable.getColumns().addAll(colId, colName, colSource, colStart, colPkts, colAlerts);
+        VBox.setVgrow(sessionTable, Priority.ALWAYS);
+
+        box.getChildren().addAll(topBar, sessionTable);
+        return box;
+    }
+
+    private HBox createStatusBar() {
+        HBox bar = new HBox(20);
+        bar.getStyleClass().add("status-bar");
+        bar.setAlignment(Pos.CENTER_LEFT);
+
+        stateLabel = new Label("Status: IDLE");
+        stateLabel.setStyle("-fx-font-weight: bold; -fx-text-fill: #38bdf8;");
+
+        packetCountLabel = new Label("Packets: 0");
+        byteCountLabel = new Label("Volume: 0 B");
+        alertCountLabel = new Label("Alerts: 0");
+        dropCountLabel = new Label("Drops: 0 (Native: 0, App: 0)");
+        ppsLabel = new Label("Rate: 0.0 pkts/s");
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Label legalNote = new Label("Authorized Monitoring Only");
+        legalNote.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
+
+        bar.getChildren().addAll(stateLabel, packetCountLabel, byteCountLabel, alertCountLabel, dropCountLabel, ppsLabel, spacer, legalNote);
+        return bar;
+    }
+
+    private void wireEvents() {
+        // Selection in packet table -> update layer details and hex dump
+        packetTable.getSelectionModel().selectedItemProperty().addListener((obs, oldV, newV) -> {
+            if (newV != null) {
+                updatePacketDetails(newV);
+            }
+        });
+
+        // Double-click on Alert -> jump to packet in table
+        alertsTable.setRowFactory(tv -> {
+            TableRow<Alert> row = new TableRow<>();
+            row.setOnMouseClicked(event -> {
+                if (event.getClickCount() == 2 && !row.isEmpty()) {
+                    Alert alert = row.getItem();
+                    jumpToPacket(alert.getRelatedPacketId());
+                }
+            });
+            return row;
+        });
+
+        // Display Filtering
+        filterProtoCombo.valueProperty().addListener((o, ov, nv) -> applyPacketFilter());
+        filterIpField.textProperty().addListener((o, ov, nv) -> applyPacketFilter());
+        filterPortField.textProperty().addListener((o, ov, nv) -> applyPacketFilter());
+        filterSearchField.textProperty().addListener((o, ov, nv) -> applyPacketFilter());
+
+        // Alert Severity Filtering
+        alertSeverityCombo.valueProperty().addListener((o, ov, nv) -> {
+            if ("ALL Severities".equalsIgnoreCase(nv)) {
+                filteredAlerts.setPredicate(a -> true);
+            } else {
+                filteredAlerts.setPredicate(a -> a.getSeverity().name().equalsIgnoreCase(nv));
+            }
+        });
+
+        // Buttons
+        refreshInterfacesBtn.setOnAction(e -> refreshInterfaces());
+        validateBpfBtn.setOnAction(e -> validateBpfFilter());
+        startBtn.setOnAction(e -> startLiveCapture());
+        stopBtn.setOnAction(e -> stopCapture());
+        clearBtn.setOnAction(e -> clearData());
+        demoBtn.setOnAction(e -> startDemoCapture());
+        importBtn.setOnAction(e -> importPcapFile());
+        exportPcapBtn.setOnAction(e -> exportSanitizedPcap());
+        exportReportBtn.setOnAction(e -> exportReport());
+        settingsBtn.setOnAction(e -> SettingsDialog.show(stage, settings, settingsRepository));
+
+        // Capture Service State Callback
+        captureService.setStateChangeListener(this::onCaptureStateChanged);
+
+        // Capture Service Batch Updates Callback
+        captureService.setBatchListener(this::onBatchReceived);
+    }
+
+    private void applyPacketFilter() {
+        String protoStr = filterProtoCombo.getValue();
+        Protocol proto = (protoStr != null && !protoStr.startsWith("ALL")) ? Protocol.valueOf(protoStr) : null;
+        String ip = filterIpField.getText();
+        Integer port = null;
+        try {
+            if (!filterPortField.getText().isBlank()) {
+                port = Integer.parseInt(filterPortField.getText().trim());
+            }
+        } catch (NumberFormatException ignored) {}
+        String search = filterSearchField.getText();
+
+        PacketFilter filter = new PacketFilter(proto, ip, port, search);
+        filteredPackets.setPredicate(filter);
+    }
+
+    private void updatePacketDetails(PacketRecord packet) {
+        TreeItem<String> rootItem = new TreeItem<>("Packet Details");
+        rootItem.setExpanded(true);
+
+        for (Map.Entry<String, Map<String, String>> layer : packet.getLayerDetails().entrySet()) {
+            TreeItem<String> layerNode = new TreeItem<>(layer.getKey());
+            layerNode.setExpanded(true);
+            for (Map.Entry<String, String> field : layer.getValue().entrySet()) {
+                layerNode.getChildren().add(new TreeItem<>(field.getKey() + ": " + field.getValue()));
+            }
+            rootItem.getChildren().add(layerNode);
+        }
+        layerTreeView.setRoot(rootItem);
+
+        // Update Hex dump with credential masking
+        hexDumpView.setBytes(packet.getRawBytes(), packet.getPayloadOffset(), settings.isMaskCredentials());
+    }
+
+    private void jumpToPacket(long targetPacketId) {
+        for (PacketRecord p : retainedPackets) {
+            if (p.getId() == targetPacketId) {
+                packetTable.getSelectionModel().select(p);
+                packetTable.scrollTo(p);
+                return;
+            }
+        }
+
+        // Not in retained memory
+        javafx.scene.control.Alert notice = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.INFORMATION,
+                "Packet #" + targetPacketId + " has been evicted from active in-memory buffer according to bounded retention policy (" +
+                        settings.getMaxPacketTableRows() + " rows). Metadata is preserved in SQLite storage.",
+                ButtonType.OK);
+        notice.showAndWait();
+    }
+
+    private void onCaptureStateChanged(CaptureState newState) {
+        Platform.runLater(() -> {
+            stateLabel.setText("Status: " + newState.getDisplay());
+            boolean isRunning = (newState == CaptureState.RUNNING || newState == CaptureState.STARTING);
+            startBtn.setDisable(isRunning);
+            demoBtn.setDisable(isRunning);
+            importBtn.setDisable(isRunning);
+            interfaceCombo.setDisable(isRunning);
+            bpfField.setDisable(isRunning);
+            stopBtn.setDisable(!isRunning);
+        });
+    }
+
+    public void enqueueBatchForUi(List<PacketRecord> newPackets, List<Alert> newAlerts, SessionSnapshot snapshot) {
+        if (newPackets != null && !newPackets.isEmpty()) {
+            synchronized (incomingPacketsBuffer) {
+                for (PacketRecord p : newPackets) {
+                    if (incomingPacketsBuffer.size() >= MAX_PENDING_UI_PACKETS) {
+                        incomingPacketsBuffer.pollFirst(); // Discard oldest to prioritize real-time recency
+                        uiDroppedPackets.incrementAndGet();
+                    }
+                    incomingPacketsBuffer.addLast(p);
+                }
+            }
+        }
+        if (newAlerts != null && !newAlerts.isEmpty()) {
+            synchronized (incomingAlertsBuffer) {
+                for (Alert a : newAlerts) {
+                    if (incomingAlertsBuffer.size() >= MAX_PENDING_UI_ALERTS) {
+                        incomingAlertsBuffer.pollFirst();
+                        uiDroppedAlerts.incrementAndGet();
+                    }
+                    incomingAlertsBuffer.addLast(a);
+                }
+            }
+        }
+        if (snapshot != null) {
+            latestSnapshot.set(snapshot);
+        }
+
+        if (uiUpdatePending.compareAndSet(false, true)) {
+            Platform.runLater(this::processBufferedUiUpdate);
+        }
+    }
+
+    private void onBatchReceived(List<PacketRecord> newPackets, List<Alert> newAlerts, SessionSnapshot snapshot) {
+        enqueueBatchForUi(newPackets, newAlerts, snapshot);
+    }
+
+    public void processBufferedUiUpdate() {
+        try {
+            List<PacketRecord> toAdd;
+            synchronized (incomingPacketsBuffer) {
+                toAdd = new ArrayList<>(incomingPacketsBuffer);
+                incomingPacketsBuffer.clear();
+            }
+
+            List<Alert> alertsToAdd;
+            synchronized (incomingAlertsBuffer) {
+                alertsToAdd = new ArrayList<>(incomingAlertsBuffer);
+                incomingAlertsBuffer.clear();
+            }
+
+            SessionSnapshot snapshot = latestSnapshot.get();
+
+            if (!toAdd.isEmpty()) {
+                retainedPackets.addAll(toAdd);
+                int maxRows = settings.getMaxPacketTableRows();
+                if (retainedPackets.size() > maxRows) {
+                    int evictCount = retainedPackets.size() - maxRows;
+                    retainedPackets.remove(0, evictCount);
+                }
+                if (autoScrollCheck.isSelected() && !retainedPackets.isEmpty()) {
+                    packetTable.scrollTo(retainedPackets.size() - 1);
+                }
+            }
+
+            if (!alertsToAdd.isEmpty()) {
+                alertList.addAll(alertsToAdd);
+            }
+
+            if (snapshot != null) {
+                // Update Status Bar
+                packetCountLabel.setText("Packets: " + snapshot.getTotalPackets());
+                byteCountLabel.setText("Volume: " + formatBytes(snapshot.getTotalBytes()));
+                alertCountLabel.setText("Alerts: " + snapshot.getTotalAlerts());
+                long totalDrops = snapshot.getNativeDrops() + snapshot.getAppDrops() + uiDroppedPackets.get();
+                dropCountLabel.setText(String.format("Drops: %d (Native: %d, App: %d, UI: %d)",
+                        totalDrops, snapshot.getNativeDrops(), snapshot.getAppDrops(), uiDroppedPackets.get()));
+                ppsLabel.setText(String.format("Rate: %.1f pkts/s", snapshot.getPacketsPerSecond()));
+
+                // Update Dashboard Cards
+                dashTotalPackets.setText(String.valueOf(snapshot.getTotalPackets()));
+                dashTotalBytes.setText(formatBytes(snapshot.getTotalBytes()));
+                dashTotalAlerts.setText(String.valueOf(snapshot.getTotalAlerts()));
+                dashDrops.setText(String.format("%d (%d native / %d app / %d UI)",
+                        totalDrops, snapshot.getNativeDrops(), snapshot.getAppDrops(), uiDroppedPackets.get()));
+
+                // Update Charts
+                updateCharts(snapshot);
+            }
+        } finally {
+            uiUpdatePending.set(false);
+            if (!incomingPacketsBuffer.isEmpty() && uiUpdatePending.compareAndSet(false, true)) {
+                Platform.runLater(this::processBufferedUiUpdate);
+            }
+        }
+    }
+
+    public long getUiDroppedPackets() {
+        return uiDroppedPackets.get();
+    }
+
+    public long getUiDroppedAlerts() {
+        return uiDroppedAlerts.get();
+    }
+
+    public int getPendingUiPacketsCount() {
+        synchronized (incomingPacketsBuffer) {
+            return incomingPacketsBuffer.size();
+        }
+    }
+
+    public int getPendingUiAlertsCount() {
+        synchronized (incomingAlertsBuffer) {
+            return incomingAlertsBuffer.size();
+        }
+    }
+
+    public ObservableList<PacketRecord> getRetainedPackets() {
+        return retainedPackets;
+    }
+
+    public ObservableList<Alert> getAlertList() {
+        return alertList;
+    }
+
+    public HexDumpView getHexDumpView() {
+        return hexDumpView;
+    }
+
+    public TableView<PacketRecord> getPacketTable() {
+        return packetTable;
+    }
+
+    public TableView<Alert> getAlertTable() {
+        return alertsTable;
+    }
+
+    public TableView<Session> getSessionTable() {
+        return sessionTable;
+    }
+
+    private void updateCharts(SessionSnapshot snapshot) {
+        // 1. Pie Chart
+        ObservableList<PieChart.Data> pieData = FXCollections.observableArrayList();
+        for (Map.Entry<Protocol, Long> e : snapshot.getProtocolCounts().entrySet()) {
+            if (e.getValue() > 0) {
+                pieData.add(new PieChart.Data(e.getKey().getDisplayName() + " (" + e.getValue() + ")", e.getValue()));
+            }
+        }
+        protoPieChart.setData(pieData);
+
+        // 2. PPS Line Chart
+        ppsSeries.getData().clear();
+        int idx = 0;
+        for (Map.Entry<Long, Integer> e : snapshot.getPacketRateSeries().entrySet()) {
+            ppsSeries.getData().add(new XYChart.Data<>(idx++, e.getValue()));
+        }
+
+        // 3. Top Talkers Bar Chart
+        talkersBarChart.getData().clear();
+        XYChart.Series<String, Number> barSeries = new XYChart.Series<>();
+        for (Map.Entry<String, Long> e : snapshot.getTopTalkersBytes().entrySet()) {
+            barSeries.getData().add(new XYChart.Data<>(e.getKey(), e.getValue()));
+        }
+        talkersBarChart.getData().add(barSeries);
+    }
+
+    public void startLiveCapture() {
+        NetworkInterfaceInfo selected = interfaceCombo.getValue();
+        if (selected == null) {
+            showAlert("No Adapter Selected", "Please select a network interface from the dropdown before starting live capture.");
+            return;
+        }
+
+        // Verify operator consent
+        boolean accepted = ConsentDialog.checkConsent(stage, settings, settingsRepository);
+        if (!accepted) {
+            return;
+        }
+
+        String bpf = bpfField.getText().trim();
+        new Thread(() -> {
+            try {
+                captureService.startLiveCapture(selected.getName(), bpf, false);
+            } catch (Exception e) {
+                Platform.runLater(() -> showAlert("Capture Failed", "Could not start live capture on " + selected.getName() + ":\n" + e.getMessage() +
+                        "\n\nPrerequisites: Ensure Npcap (Windows) or libpcap (Linux) is installed with packet capture privileges."));
+            }
+        }).start();
+    }
+
+    public void startDemoCapture() {
+        new Thread(() -> {
+            try {
+                captureService.startDemoCapture(null, 150); // 150ms readable delay between packets
+            } catch (Exception e) {
+                Platform.runLater(() -> showAlert("Demo Mode Error", "Failed to start demo simulation:\n" + e.getMessage()));
+            }
+        }).start();
+    }
+
+    public void stopCapture() {
+        new Thread(captureService::stopCapture).start();
+    }
+
+    public void clearData() {
+        retainedPackets.clear();
+        alertList.clear();
+        layerTreeView.setRoot(null);
+        hexDumpView.clear();
+        protoPieChart.getData().clear();
+        ppsSeries.getData().clear();
+        talkersBarChart.getData().clear();
+        packetCountLabel.setText("Packets: 0");
+        byteCountLabel.setText("Volume: 0 B");
+        alertCountLabel.setText("Alerts: 0");
+        dropCountLabel.setText("Drops: 0 (Native: 0, App: 0)");
+        ppsLabel.setText("Rate: 0.0 pkts/s");
+    }
+
+    private void refreshInterfaces() {
+        interfaceCombo.setPromptText("Scanning network interfaces...");
+        interfaceCombo.setDisable(true);
+        Thread scannerThread = new Thread(() -> {
+            List<NetworkInterfaceInfo> ifaces = InterfaceProvider.getAvailableInterfaces();
+            Platform.runLater(() -> {
+                interfaceCombo.getItems().clear();
+                interfaceCombo.getItems().addAll(ifaces);
+                interfaceCombo.setDisable(false);
+                if (!ifaces.isEmpty()) {
+                    interfaceCombo.setValue(ifaces.get(0));
+                } else {
+                    interfaceCombo.setPromptText("No live interfaces found (Use Demo Mode)");
+                }
+            });
+        }, "NetGuard-InterfaceScanner");
+        scannerThread.setDaemon(true);
+        scannerThread.start();
+    }
+
+    private void validateBpfFilter() {
+        String filter = bpfField.getText().trim();
+        if (filter.isEmpty()) {
+            showAlert("BPF Validation", "Empty filter captures all visible packets.");
+            return;
+        }
+        String error = LiveCaptureSource.validateBpf(filter, PcapFileService.DLT_EN10MB);
+        if (error == null) {
+            showAlert("BPF Validation Successful", "The BPF filter syntax is valid: '" + filter + "'");
+        } else {
+            showAlert("BPF Validation Error", "Invalid BPF filter syntax:\n" + error);
+        }
+    }
+
+    private void importPcapFile() {
+        FileChooser fc = new FileChooser();
+        fc.setTitle("Import Classic PCAP File");
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("PCAP Files (*.pcap, *.cap)", "*.pcap", "*.cap"));
+        File file = fc.showOpenDialog(stage);
+        if (file != null) {
+            new Thread(() -> {
+                try {
+                    captureService.importPcapFile(file);
+                } catch (Exception e) {
+                    Platform.runLater(() -> showAlert("PCAP Import Error", "Failed to import PCAP:\n" + e.getMessage()));
+                }
+            }).start();
+        }
+    }
+
+    private void exportSanitizedPcap() {
+        if (retainedPackets.isEmpty()) {
+            showAlert("Export PCAP", "No captured packets available to export.");
+            return;
+        }
+
+        FileChooser fc = new FileChooser();
+        fc.setTitle("Export Privacy-Safe PCAP");
+        fc.getExtensionFilters().add(new FileChooser.ExtensionFilter("PCAP Files (*.pcap)", "*.pcap"));
+        fc.setInitialFileName("netguard-sanitized-capture.pcap");
+        File file = fc.showSaveDialog(stage);
+        if (file != null) {
+            new Thread(() -> {
+                try {
+                    var sanitized = ExportSanitizer.sanitizePackets(new ArrayList<>(retainedPackets));
+                    PcapFileService.writePcap(file, sanitized, PcapFileService.DLT_EN10MB);
+                    Platform.runLater(() -> showAlert("PCAP Exported", "Successfully exported " + sanitized.size() +
+                            " sanitized packets to:\n" + file.getAbsolutePath() +
+                            "\n\nNote: In accordance with NetGuard privacy policy, observed cleartext credentials have been redacted."));
+                } catch (Exception e) {
+                    Platform.runLater(() -> showAlert("PCAP Export Error", "Failed to write PCAP:\n" + e.getMessage()));
+                }
+            }).start();
+        }
+    }
+
+    private void exportReport() {
+        Session session = captureService.getCurrentSession();
+        if (session == null && retainedPackets.isEmpty()) {
+            showAlert("Export Report", "No active or recorded session data to report.");
+            return;
+        }
+
+        ChoiceDialog<String> choice = new ChoiceDialog<>("HTML Report", "HTML Report", "PDF Report");
+        choice.setTitle("NetGuard – Export Security Report");
+        choice.setHeaderText("Select Report Format");
+        choice.setContentText("Format:");
+        var res = choice.showAndWait();
+        if (res.isEmpty()) return;
+
+        boolean isPdf = res.get().contains("PDF");
+        FileChooser fc = new FileChooser();
+        fc.setTitle("Export " + res.get());
+        fc.getExtensionFilters().add(isPdf
+                ? new FileChooser.ExtensionFilter("PDF Documents (*.pdf)", "*.pdf")
+                : new FileChooser.ExtensionFilter("HTML Documents (*.html)", "*.html"));
+        fc.setInitialFileName(isPdf ? "netguard-security-report.pdf" : "netguard-security-report.html");
+        File file = fc.showSaveDialog(stage);
+        if (file != null) {
+            new Thread(() -> {
+                try {
+                    Session s = session != null ? session : new Session(
+                            UUID.randomUUID().toString(), "Manual Report", Instant.now(), Instant.now(),
+                            Session.SourceType.LIVE, "Local Monitoring", "", retainedPackets.size(), 0, alertList.size(), 0, "{}"
+                    );
+                    SessionSnapshot snap = (captureService.getStatsAggregator() != null)
+                            ? captureService.getStatsAggregator().snapshot()
+                            : new SessionSnapshot(s.getId(), Instant.now(), retainedPackets.size(), 0, 0, 0,
+                            Map.of(), Map.of(), Map.of(), 0.0, Map.of());
+
+                    if (isPdf) {
+                        PdfReportExporter.exportPdf(file, s, snap, new ArrayList<>(alertList));
+                    } else {
+                        HtmlReportExporter.exportHtml(file, s, snap, new ArrayList<>(alertList));
+                    }
+                    Platform.runLater(() -> showAlert("Report Generated", "Successfully generated report at:\n" + file.getAbsolutePath()));
+                } catch (Exception e) {
+                    Platform.runLater(() -> showAlert("Report Generation Failed", "Error creating report: " + e.getMessage()));
+                }
+            }).start();
+        }
+    }
+
+    private void loadSessions() {
+        sessionList.clear();
+        new Thread(() -> {
+            List<Session> sessions = sqliteRepository.getAllSessions();
+            Platform.runLater(() -> sessionList.addAll(sessions));
+        }).start();
+    }
+
+    private void openSelectedSession() {
+        Session selected = sessionTable.getSelectionModel().getSelectedItem();
+        if (selected == null) {
+            showAlert("Session History", "Please select a session row to inspect.");
+            return;
+        }
+
+        new Thread(() -> {
+            List<PacketRecord> metaPackets = sqliteRepository.getSessionPackets(selected.getId(), 5000);
+            List<Alert> alerts = sqliteRepository.getSessionAlerts(selected.getId());
+
+            Platform.runLater(() -> {
+                retainedPackets.clear();
+                retainedPackets.addAll(metaPackets);
+                alertList.clear();
+                alertList.addAll(alerts);
+
+                packetCountLabel.setText("Packets: " + selected.getPacketCount());
+                byteCountLabel.setText("Volume: " + formatBytes(selected.getByteCount()));
+                alertCountLabel.setText("Alerts: " + selected.getAlertCount());
+
+                showAlert("Historical Session Loaded", "Loaded session '" + selected.getName() + "'.\n" +
+                        "Packets: " + metaPackets.size() + " metadata records | Alerts: " + alerts.size() + "\n\n" +
+                        "Privacy Note: In accordance with NetGuard privacy policy, original packet payloads and Follow Stream " +
+                        "reconstruction are not persisted in SQLite and are unavailable for historical sessions.");
+            });
+        }).start();
+    }
+
+    private void showAlert(String title, String message) {
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.INFORMATION, message, ButtonType.OK);
+        alert.setTitle(title);
+        alert.setHeaderText(null);
+        alert.initOwner(stage);
+        alert.showAndWait();
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1048576) return String.format("%.1f KB", bytes / 1024.0);
+        return String.format("%.2f MB", bytes / 1048576.0);
+    }
+}
