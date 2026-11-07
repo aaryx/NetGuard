@@ -1,5 +1,6 @@
 # NetGuard 2.0 – Passive Network Investigation & Defensive Security Analyzer
 
+[![CI](https://github.com/aaryx/NetGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/aaryx/NetGuard/actions/workflows/ci.yml)
 [![Java](https://img.shields.io/badge/Java-17%2B-orange.svg)](https://adoptium.net)
 [![JavaFX](https://img.shields.io/badge/JavaFX-21-blue.svg)](https://openjfx.io)
 [![Pcap4J](https://img.shields.io/badge/Pcap4J-1.8.2-green.svg)](https://www.pcap4j.org)
@@ -103,38 +104,80 @@ flowchart TD
 | **Packet Capture** | Pcap4J Core & Static Factory | 1.8.2 | JNA-based capture engine & native bridge |
 | **Storage Engine** | SQLite JDBC | 3.45.2.0 | Schema v2 metadata database with WAL journal |
 | **Reporting** | Apache PDFBox | 3.0.2 | Paginated PDF security audit export |
-| **Logging** | SLF4J & Logback Classic | 2.0.12 / 1.5.3 | High-throughput structured logging |
+| **Logging** | SLF4J & Logback Classic | 2.0.16 / 1.5.16 | High-throughput structured logging (patched for CVE-2024-12798) |
 | **Unit Testing** | JUnit 5, AssertJ, Mockito | 5.10.2 / 3.25.3 / 5.11.0 | Automated unit & regression suite (130 tests across 36 fixtures) |
 
 ---
 
-## 4. Build and Run Commands
+## 4. Build, Test Suites & Distribution
 
-The repository includes both standard Maven commands and Maven Wrapper scripts (`./mvnw` for Linux/macOS, `.\mvnw.cmd` for Windows).
+The repository supports both standard Maven commands and Maven Wrapper scripts (`./mvnw` for Linux/macOS, `.\mvnw.cmd` for Windows). For comprehensive build details and CI workflows, see [Build and CI Guide](docs/build-and-ci.md).
 
-### 1. Run All Automated Unit Tests
+### 1. Test Profiles and Automated Execution
+
+NetGuard structures its 131 tests into distinct Surefire profiles to enable deterministic testing across headless workstations and continuous integration pipelines:
+
 ```bash
-mvn clean test
+# Default unit test suite (127 tests, fast headless execution without GUI display or native drivers)
+mvn test
+
+# JavaFX integration tests (3 tests, runs GUI integration tests; requires display or Xvfb)
+mvn test -Pjavafx-tests
+
+# Full regression test suite (130 tests combining unit and JavaFX integration tests)
+mvn test -Pall-tests
+
+# Optional live capture test (1 test; verifies adapter enumeration when Npcap/libpcap is available)
+mvn test -Pnative-capture-tests
 ```
-*Executes all 130 automated unit and end-to-end tests across 36 test fixtures covering parsing, grammar evaluation, 11 detectors, bidirectional flow tracking, unified TCP & TLS stream reassembly, 3 export profiles, DNS transactions, and SQLite schema v2.*
 
-### 2. Compile and Package Application Artifacts
+### 2. Compile and Package Shaded Fat JAR
 ```bash
-mvn clean package
+mvn clean package -DskipTests
 ```
 *Generates build artifacts in `target/`:*
-- `target/netguard-2.0.0.jar` (~297 KB) – Standard application JAR.
-- `target/netguard-2.0.0-all.jar` (~30.9 MB) – Standalone shaded fat JAR containing all bundled dependencies including JavaFX 21, Pcap4J, SQLite JDBC, and PDFBox.
+- `target/netguard-2.0.0.jar` (~297 KB) – Thin application JAR.
+- `target/netguard-2.0.0-all.jar` (~31.0 MB) – Self-contained shaded fat JAR bundling JavaFX 21, Pcap4J, SQLite JDBC, and PDFBox.
 
-### 3. Launch Directly into Standalone Demo Mode (Zero Native Prerequisites)
+### 3. Standalone Windows Application Bundle (`jpackage`)
+
+NetGuard can be built into a standalone Windows application that bundles an embedded Eclipse Temurin JRE 17 runtime, requiring **zero Java pre-installation** on the target computer:
+
 ```powershell
-java "-Dnetguard.disableNativeCapture=true" -jar dist\netguard-2.0.0-all.jar --demo
+# Build standalone Windows bundle into dist\bundle\NetGuard
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+
+# Verify bundle completeness, runtime version, and launchability
+powershell -ExecutionPolicy Bypass -File scripts\verify-bundle.ps1
 ```
-*Loads the bundled 47-packet synthetic capture fixture directly in pure Java, verifying dissection, filtering, flow tracking, alert generation, and export workflows without requiring Npcap or root/admin privileges.*
 
-### 4. Running the Packaged Shaded Fat JAR with Live Capture (Npcap Required on Windows)
+*For bundle layout, unsigned binary verification, and SmartScreen guidance, see [Windows Distribution Guide](docs/windows-distribution.md).*
+
+### 4. Running the Application
+
+#### A. Standalone Demo Mode (Zero Native Drivers / Offline Replay)
 ```powershell
+# Shaded JAR:
+java "-Dnetguard.disableNativeCapture=true" -jar dist\netguard-2.0.0-all.jar --demo
+
+# Or via Windows Executable Bundle:
+.\dist\bundle\NetGuard\NetGuard.exe --demo
+```
+*Replays the bundled 47-packet synthetic capture fixture directly in pure Java, verifying dissection, filtering, flow tracking, alert generation, and export workflows without requiring Npcap or administrator privileges.*
+
+#### B. Live Capture Mode (Npcap Required on Windows)
+```powershell
+# Shaded JAR:
 java "-Djna.library.path=C:\Windows\System32\Npcap;C:\Windows\System32" -jar dist\netguard-2.0.0-all.jar
+
+# Or via Windows Executable Bundle:
+.\dist\bundle\NetGuard\NetGuard.exe
+```
+
+#### C. Command-Line Information
+```powershell
+java -jar dist\netguard-2.0.0-all.jar --version
+java -jar dist\netguard-2.0.0-all.jar --help
 ```
 
 ---
@@ -359,17 +402,28 @@ Prior to starting live capture on any adapter, verify:
 
 ```text
 NetGuard/
-├── pom.xml                               # Pinned Maven configuration and plugins
+├── .github/
+│   ├── dependabot.yml                    # Automated weekly dependency maintenance
+│   └── workflows/
+│       └── ci.yml                        # GitHub Actions multi-platform CI (Linux & Windows)
+├── pom.xml                               # Pinned Maven configuration, plugins & test profiles
 ├── mvnw / mvnw.cmd                       # Maven Wrapper scripts
+├── CONTRIBUTING.md                       # Contribution guidelines, code standards & testing policy
+├── SECURITY.md                           # Vulnerability disclosure policy & defensive architecture
 ├── dist/
 │   └── CHECKSUMS.txt                     # SHA-256 verification hashes for distribution artifacts
 ├── docs/
 │   ├── advanced-features.md              # Deep dive into advanced NetGuard 2.0 capabilities
+│   ├── build-and-ci.md                   # Build automation, test profiles, and CI/CD pipelines
 │   ├── demo-guide.md                     # Guided walkthrough for standalone Demo Mode
 │   ├── netguard-2-completion.md          # Comprehensive implementation matrix and verification logs
 │   ├── privacy-and-export.md             # Privacy guarantees, redaction, and pseudonymization details
 │   ├── verification-matrix.md            # Detailed verification traceability matrix
-│   └── verification-report.md            # Evidence-based test execution and verification report
+│   ├── verification-report.md            # Evidence-based test execution and verification report
+│   └── windows-distribution.md          # Standalone Windows bundle, jpackage, and verification
+├── scripts/
+│   ├── package-windows.ps1               # Automated jpackage standalone Windows bundler
+│   └── verify-bundle.ps1                 # Standalone bundle completeness and execution verifier
 ├── src/
 │   ├── main/
 │   │   ├── java/com/netguard/
