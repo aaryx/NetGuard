@@ -119,25 +119,45 @@ class UiBufferBoundsTest {
             ));
         }
 
-        // 3. Enqueue batches directly into the bounded UI buffer
-        mainController.enqueueBatchForUi(batch, alertBatch, null);
+        // 3. Simulate UI thread stall/backpressure by enqueueing a blocking task on JavaFX thread
+        CountDownLatch stallStarted = new CountDownLatch(1);
+        CountDownLatch stallRelease = new CountDownLatch(1);
+        Platform.runLater(() -> {
+            stallStarted.countDown();
+            try {
+                stallRelease.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {}
+        });
 
-        // 4. Assert bounded capacity and accurate drop counters
-        assertThat(mainController.getPendingUiPacketsCount())
-                .as("Pending packets buffer must be strictly bounded at capacity")
-                .isEqualTo(MainController.MAX_PENDING_UI_PACKETS);
+        // Wait until JavaFX thread is actively stalled
+        try {
+            stallStarted.await(2, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {}
 
-        assertThat(mainController.getUiDroppedPackets())
-                .as("UI packet drop counter must accurately track overflows")
-                .isEqualTo(totalPacketsToSend - MainController.MAX_PENDING_UI_PACKETS);
+        try {
+            // Enqueue batches directly into the bounded UI buffer while consumer is stalled
+            mainController.enqueueBatchForUi(batch, alertBatch, null);
 
-        assertThat(mainController.getPendingUiAlertsCount())
-                .as("Pending alerts buffer must be strictly bounded at capacity")
-                .isEqualTo(MainController.MAX_PENDING_UI_ALERTS);
+            // 4. Assert bounded capacity and accurate drop counters
+            assertThat(mainController.getPendingUiPacketsCount())
+                    .as("Pending packets buffer must be strictly bounded at capacity")
+                    .isEqualTo(MainController.MAX_PENDING_UI_PACKETS);
 
-        assertThat(mainController.getUiDroppedAlerts())
-                .as("UI alert drop counter must accurately track overflows")
-                .isEqualTo(totalAlertsToSend - MainController.MAX_PENDING_UI_ALERTS);
+            assertThat(mainController.getUiDroppedPackets())
+                    .as("UI packet drop counter must accurately track overflows")
+                    .isEqualTo(totalPacketsToSend - MainController.MAX_PENDING_UI_PACKETS);
+
+            assertThat(mainController.getPendingUiAlertsCount())
+                    .as("Pending alerts buffer must be strictly bounded at capacity")
+                    .isEqualTo(MainController.MAX_PENDING_UI_ALERTS);
+
+            assertThat(mainController.getUiDroppedAlerts())
+                    .as("UI alert drop counter must accurately track overflows")
+                    .isEqualTo(totalAlertsToSend - MainController.MAX_PENDING_UI_ALERTS);
+        } finally {
+            // Release the UI thread stall
+            stallRelease.countDown();
+        }
 
         // 5. Drain the presentation buffer on JavaFX thread
         CountDownLatch drainLatch = new CountDownLatch(1);
