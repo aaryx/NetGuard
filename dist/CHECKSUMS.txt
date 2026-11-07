@@ -1,5 +1,7 @@
 # NetGuard 2.0.0 Release Verification Checksums (SHA-256)
-# Generated: 2026-11-07 09:28:02 UTC
+# Generated: 2026-11-07 10:06:21 UTC
+# Verified on Eclipse Temurin JDK 17 (Windows x86_64)
 
-ade8a1e7680bbeab08e6d5a111b0ef5ea2285ab4dda4b1d289e9cfb9e63f0dfa  netguard-2.0.0-all.jar
-76d820213a0b2621fa7831901a2309a107594089ee8c5b690778a95d7c5c6cd1  netguard-2.0.0-src.zip
+6e2e04fd6b29d08c733d83a0e52c298a01a1f6a962db12ed8d588b6bc6217010  netguard-2.0.0-all.jar
+446362a8e6ec073e9c287209fa43f0c7c0a71a9dca82709590f4ddaa26ad1b73  netguard-2.0.0-src.zip
+a7e03cb7eb659bcdcf42734695e20b0a55ab887ffe0885704daf0fa8daa81916  netguard-2.0.0-windows-x64.zip
