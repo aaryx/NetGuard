@@ -41,8 +41,13 @@ reports/
 .DS_Store
 Thumbs.db
 
-# Release binaries
+# Release binaries & application bundles
 dist/*.jar
 dist/*.zip
+dist/bundle/
 !dist/CHECKSUMS.txt
+
+# External modernization tool hooks
+.github/modernize/
+
 
