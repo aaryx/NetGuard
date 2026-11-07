@@ -19,8 +19,8 @@
         <javafx.version>21.0.2</javafx.version>
         <pcap4j.version>1.8.2</pcap4j.version>
         <sqlite.version>3.45.2.0</sqlite.version>
-        <slf4j.version>2.0.12</slf4j.version>
-        <logback.version>1.5.3</logback.version>
+        <slf4j.version>2.0.16</slf4j.version>
+        <logback.version>1.5.16</logback.version>
         <pdfbox.version>3.0.2</pdfbox.version>
         <junit.version>5.10.2</junit.version>
         <mockito.version>5.11.0</mockito.version>
@@ -133,6 +133,10 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>3.2.5</version>
+                <configuration>
+                    <!-- Default profile: excludes tests requiring display (JavaFX) or live native capture -->
+                    <excludedGroups>javafx,native-capture</excludedGroups>
+                </configuration>
             </plugin>
 
             <!-- JavaFX Maven Plugin -->
@@ -186,4 +190,56 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!-- Profile for running JavaFX UI integration tests (requires virtual or physical display) -->
+        <profile>
+            <id>javafx-tests</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <groups>javafx</groups>
+                            <excludedGroups>native-capture</excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
+        <!-- Profile for running all test suites including headless unit tests and JavaFX integration tests -->
+        <profile>
+            <id>all-tests</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <excludedGroups>native-capture</excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+
+        <!-- Profile for running optional live native network capture integration tests -->
+        <profile>
+            <id>native-capture-tests</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <groups>native-capture</groups>
+                            <excludedGroups>none</excludedGroups>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

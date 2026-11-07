@@ -14,6 +14,7 @@ import javafx.application.Platform;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -32,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Verifies explicit bounded capacity limits and drop policies for pending UI presentation buffers
  * under simulated UI consumer stall / backpressure.
  */
+@Tag("javafx")
 class UiBufferBoundsTest {
 
     @TempDir
