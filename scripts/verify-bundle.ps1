@@ -29,7 +29,8 @@ $RequiredFiles = @(
     "runtime\bin\server\jvm.dll",
     "runtime\release",
     "LICENSE.txt",
-    "NOTICE.txt"
+    "NOTICE.txt",
+    "QUICKSTART.txt"
 )
 
 $MissingFiles = @()
@@ -82,15 +83,54 @@ $ExePath = (Resolve-Path (Join-Path $BundleDir "NetGuard.exe")).Path
 Push-Location "$env:TEMP"
 try {
     Write-Host "  Testing launch from external working directory ($PWD)..."
-    & $ExePath --demo --help
-    $exitCode = $LASTEXITCODE
-    if ($exitCode -eq 0 -or $exitCode -eq $null) {
-        Write-Host "  [OK] NetGuard.exe launched and exited cleanly (Exit code: 0)." -ForegroundColor Green
-    } else {
-        throw "NetGuard.exe exited with unexpected code: $exitCode"
+    
+    # Test --version
+    $verOut = & cmd /c "`"$ExePath`" --version"
+    if ($LASTEXITCODE -ne 0 -or (($verOut -join " ") -notmatch "NetGuard version 2\.0\.0")) {
+        throw "NetGuard.exe --version check failed. Output: $verOut"
     }
+    Write-Host "  [OK] NetGuard.exe --version returned expected output." -ForegroundColor Green
+
+    # Test --help
+    $helpOut = & cmd /c "`"$ExePath`" --help"
+    if ($LASTEXITCODE -ne 0 -or (($helpOut -join " ") -notmatch "--demo")) {
+        throw "NetGuard.exe --help check failed. Output: $helpOut"
+    }
+    Write-Host "  [OK] NetGuard.exe --help returned expected options." -ForegroundColor Green
 } finally {
     Pop-Location
 }
+
+# 5. Verify Portable ZIP Archive (if present)
+$DefaultZip = "dist\netguard-2.0.0-windows-x64.zip"
+if (Test-Path $DefaultZip) {
+    Write-Host "`nPortable ZIP Verification ($DefaultZip):"
+    $zipSize = (Get-Item $DefaultZip).Length
+    $zipHash = (Get-FileHash -Path $DefaultZip -Algorithm SHA256).Hash.ToLower()
+    Write-Host "  ZIP Size: $([math]::Round($zipSize / 1MB, 2)) MB"
+    Write-Host "  ZIP SHA-256: $zipHash"
+
+    $extractDir = Join-Path $env:TEMP "netguard-zip-verify-$(Get-Random)"
+    New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+    try {
+        Write-Host "  Extracting to temporary validation directory: $extractDir..."
+        Expand-Archive -Path $DefaultZip -DestinationPath $extractDir -Force
+        
+        $extractedExe = Join-Path $extractDir "NetGuard\NetGuard.exe"
+        if (-not (Test-Path $extractedExe)) {
+            throw "Extracted archive missing NetGuard\NetGuard.exe at '$extractedExe'."
+        }
+        
+        $extractedVer = & cmd /c "`"$extractedExe`" --version"
+        if (($extractedVer -join " ") -notmatch "NetGuard version 2\.0\.0") {
+            throw "Extracted executable failed version verification: $extractedVer"
+        }
+        Write-Host "  [OK] Extracted portable bundle verified successfully." -ForegroundColor Green
+    } finally {
+        Remove-Item $extractDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host "`nBundle verification passed successfully."
 
 Write-Host "`nBundle verification passed successfully."

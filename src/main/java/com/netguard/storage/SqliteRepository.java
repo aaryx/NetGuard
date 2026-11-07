@@ -42,11 +42,7 @@ public final class SqliteRepository implements Closeable {
     }
 
     public static String getDefaultDatabasePath() {
-        Path dir = Paths.get(System.getProperty("user.home"), ".netguard");
-        try {
-            Files.createDirectories(dir);
-        } catch (Exception ignored) {}
-        return dir.resolve("netguard.db").toString();
+        return com.netguard.config.DataDirectoryConfig.resolveDataFile("netguard.db").toString();
     }
 
     private synchronized void initDatabase() {

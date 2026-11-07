@@ -107,5 +107,87 @@ PREREQUISITE NOTICE FOR LIVE NETWORK MONITORING:
 "@
 Set-Content -Path "$AppDir\NOTICE.txt" -Value $NoticeContent -Encoding UTF8
 
+# 7. Generate QUICKSTART.txt
+$QuickstartContent = @"
+================================================================================
+NetGuard 2.0 - Standalone Portable Windows Distribution
+================================================================================
+
+NetGuard is a local network packet sniffer, protocol analyzer, and defensive
+security investigation workbench.
+
+This standalone distribution bundles an embedded Eclipse Temurin JRE 17 runtime.
+NO pre-installed Java is required on your computer.
+
+--------------------------------------------------------------------------------
+1. QUICK START
+--------------------------------------------------------------------------------
+
+A. Standalone Demo Mode (Zero Prerequisites / Offline Evaluation):
+   - Double-click 'NetGuard.exe' and click 'Demo Mode', OR run from PowerShell/cmd:
+     .\NetGuard.exe --demo
+   - Replays the built-in 47-packet synthetic capture fixture directly in pure Java.
+   - Evaluates all 11 security detectors, TLS/DNS trackers, and sanitized PCAP export
+     without needing administrator privileges or network capture drivers.
+
+B. Live Network Capture Mode:
+   - PREREQUISITE: Install Npcap (version 1.70+ recommended) from https://npcap.com/
+     During installation, select: "Install Npcap in WinPcap API-compatible Mode".
+   - Launch 'NetGuard.exe' as Administrator (or ensure your user is in the npcap group).
+   - Read and accept the ethical monitoring consent dialog.
+   - Select your physical/Wi-Fi adapter from the interface dropdown and click 'Start Capture'.
+
+C. Command-Line Options:
+   - .\NetGuard.exe --help             Display usage information and exit
+   - .\NetGuard.exe --version          Print version information and exit
+   - .\NetGuard.exe --demo             Launch directly into Demo Mode
+   - .\NetGuard.exe --data-dir <path>  Override application data directory (default: ~/.netguard)
+
+--------------------------------------------------------------------------------
+2. DATA STORAGE & PRIVACY
+--------------------------------------------------------------------------------
+- Database & Settings: Stored in '%USERPROFILE%\.netguard\netguard.db' by default.
+  The application does NOT write to the installation directory, allowing it to run
+  from read-only locations such as 'C:\Program Files\NetGuard'.
+- In-Transit Credential Protection: Cleartext passwords and authentication tokens
+  are automatically masked (****) in all UI tables, hex views, and exported reports.
+- Zero Cloud Telemetry: NetGuard performs 100% local analysis. No packet data or
+  telemetry is ever sent over the network.
+
+--------------------------------------------------------------------------------
+3. WINDOWS DEFENDER SMARTSCREEN & SECURITY
+--------------------------------------------------------------------------------
+When launching on fresh Windows installations, Windows Defender SmartScreen may
+show "Windows protected your PC" because NetGuard is an open-source research project
+without an expensive commercial Authenticode EV code-signing certificate.
+
+To verify authenticity before running:
+1. Open PowerShell and calculate the SHA-256 hash of the application jar:
+   Get-FileHash app\netguard-2.0.0-all.jar -Algorithm SHA256
+2. Compare with the official release checksums published in the NetGuard repository:
+   https://github.com/aaryx/NetGuard/blob/main/dist/CHECKSUMS.txt
+3. Click "More info" -> "Run anyway".
+
+--------------------------------------------------------------------------------
+4. LICENSE & NOTICES
+--------------------------------------------------------------------------------
+- NetGuard is released under the Apache License, Version 2.0.
+- See LICENSE.txt and NOTICE.txt for complete licensing and attribution information.
+================================================================================
+"@
+Set-Content -Path "$AppDir\QUICKSTART.txt" -Value $QuickstartContent -Encoding UTF8
+
+# 8. Create versioned portable distribution ZIP archive
+$ZipPath = "dist\netguard-2.0.0-windows-x64.zip"
+if (Test-Path $ZipPath) {
+    Remove-Item $ZipPath -Force
+}
+Write-Host "`nGenerating portable distribution ZIP archive: $ZipPath..."
+Compress-Archive -Path $AppDir -DestinationPath $ZipPath -CompressionLevel Optimal
+$zipItem = Get-Item $ZipPath
+$zipHash = (Get-FileHash -Path $ZipPath -Algorithm SHA256).Hash.ToLower()
+
 Write-Host "`nWindows application image successfully generated at: $AppDir"
 Write-Host "Executable: $AppDir\NetGuard.exe"
+Write-Host "Portable ZIP: $ZipPath ($([math]::Round($zipItem.Length / 1MB, 2)) MB)"
+Write-Host "ZIP SHA-256: $zipHash"

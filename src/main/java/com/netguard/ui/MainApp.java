@@ -3,6 +3,7 @@ package com.netguard.ui;
 import com.netguard.analysis.StreamReassembler;
 import com.netguard.capture.CaptureService;
 import com.netguard.config.AppSettings;
+import com.netguard.config.DataDirectoryConfig;
 import com.netguard.detect.DetectionEngine;
 import com.netguard.storage.SettingsRepository;
 import com.netguard.storage.SqliteRepository;
@@ -34,6 +35,15 @@ public class MainApp extends Application {
     @Override
     public void start(Stage primaryStage) {
         log.info("Launching NetGuard desktop application...");
+
+        // 0. Parse data directory override before initializing storage
+        parseDataDirOverride(launchArgs);
+        try {
+            Parameters params = getParameters();
+            if (params != null && params.getRaw() != null) {
+                parseDataDirOverride(params.getRaw().toArray(new String[0]));
+            }
+        } catch (Exception ignored) {}
 
         // 1. Storage & Settings
         this.settingsRepository = new SettingsRepository();
@@ -96,8 +106,21 @@ public class MainApp extends Application {
         shutdown();
     }
 
+    private static void parseDataDirOverride(String[] args) {
+        if (args == null) return;
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.startsWith("--data-dir=")) {
+                DataDirectoryConfig.setDataDirectory(a.substring("--data-dir=".length()));
+            } else if ("--data-dir".equalsIgnoreCase(a) && i + 1 < args.length) {
+                DataDirectoryConfig.setDataDirectory(args[++i]);
+            }
+        }
+    }
+
     public static void main(String[] args) {
         launchArgs = (args != null) ? args : new String[0];
+        parseDataDirOverride(launchArgs);
         launch(args);
     }
 }

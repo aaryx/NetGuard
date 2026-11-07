@@ -19,7 +19,7 @@ public final class SettingsRepository {
     private final Path settingsFile;
 
     public SettingsRepository() {
-        this(Paths.get(System.getProperty("user.home"), ".netguard", "settings.properties"));
+        this(com.netguard.config.DataDirectoryConfig.resolveDataFile("settings.properties"));
     }
 
     public SettingsRepository(Path settingsFile) {
